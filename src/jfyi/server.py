@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,8 @@ from .llm import create_llm_client
 from .memory import MemoryFacade
 from .prompt import count_tokens, render_read_only_block, trim_rules_to_budget
 from .serializer import PayloadSerializer
+
+logger = logging.getLogger(__name__)
 
 _serializer = PayloadSerializer()
 
@@ -477,7 +480,9 @@ async def _handle_warm_agent(
             brief = response.text.strip()
             return [TextContent(type="text", text=f"Developer Vibe Brief:\n{brief}")]
         except Exception:
-            pass  # fall through to summary-based fallback
+            # Fall through to the summary-based fallback, but leave a trace:
+            # a misconfigured endpoint is otherwise invisible to the operator.
+            logger.warning("warm_agent: LLM synthesis failed; using fallback", exc_info=True)
 
     # No endpoint configured or LLM failure — join representative summaries
     agent_name = arguments.get("agent_name", "agent")
@@ -632,6 +637,20 @@ async def dispatch_tool(
             # Proxy-execute the named tool
             if tool_name not in _TOOL_CATALOGUE:
                 return [TextContent(type="text", text=f"Unknown tool: {tool_name}")]
+            # The MCP handler only validates the router's own schema, so the
+            # proxied tool's arguments are checked here. Without this a missing
+            # required field surfaces as a bare KeyError ("'session_id'").
+            try:
+                jsonschema.validate(
+                    instance=invoke_args, schema=_TOOL_CATALOGUE[tool_name]["inputSchema"]
+                )
+            except jsonschema.ValidationError as exc:
+                return [
+                    TextContent(
+                        type="text",
+                        text=f"Input validation error for {tool_name}: {exc.message}",
+                    )
+                ]
             return await dispatch_tool(
                 tool_name, invoke_args, db, analytics, user_id=user_id, retriever=retriever
             )
@@ -670,7 +689,7 @@ async def dispatch_tool(
 
         lines = [
             "JFYI capabilities — call discover_tools(tool_name='X') for full schema, "
-            "or discover_tools(tool_name='X', arguments={{...}}) to invoke:\n"
+            "or discover_tools(tool_name='X', arguments={...}) to invoke:\n"
         ]
         for tname, info in catalogue_items:
             tag = " [always-on]" if info["always_on"] else ""

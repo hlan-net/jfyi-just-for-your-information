@@ -469,3 +469,35 @@ async def test_discover_tools_exposes_warm_agent(ctx):
     result = await dispatch_tool("discover_tools", {"tool_name": "warm_agent"}, db, analytics)
     assert "warm_agent" in result[0].text
     assert "Vibe Brief" in result[0].text
+
+
+async def test_discover_tools_proxy_validates_arguments(ctx):
+    """Tools reachable only through the proxy must get the same schema check
+    the MCP handler applies to always-on tools — not a bare KeyError."""
+    db, analytics = ctx
+    result = await dispatch_tool(
+        "discover_tools",
+        dict(tool_name="remember_short_term", arguments=dict(key="k", value="v")),
+        db,
+        analytics,
+    )
+    assert "Input validation error for remember_short_term" in result[0].text
+    assert "session_id" in result[0].text
+
+
+async def test_discover_tools_proxy_still_invokes_valid_calls(ctx):
+    db, analytics = ctx
+    result = await dispatch_tool(
+        "discover_tools",
+        dict(tool_name="remember_short_term", arguments=dict(session_id="s", key="k", value="v")),
+        db,
+        analytics,
+    )
+    assert "Stored 'k'" in result[0].text
+
+
+async def test_discover_tools_listing_has_no_format_artifacts(ctx):
+    db, analytics = ctx
+    result = await dispatch_tool("discover_tools", dict(), db, analytics)
+    assert "{{" not in result[0].text
+    assert "arguments={...}" in result[0].text
