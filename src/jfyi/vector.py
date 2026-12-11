@@ -76,10 +76,11 @@ class VectorStore:
         k: int = 5,
         where: dict[str, Any] | None = None,
     ) -> list[tuple[str, float]]:
-        """Return up to k (id, cosine_similarity) pairs ranked by similarity.
+        """Return up to k (id, similarity) pairs ranked by similarity.
 
-        ChromaDB returns L2 distances by default; we convert to a [0, 1]
-        similarity score via 1 / (1 + distance) so callers get a uniform scale.
+        The score is not a cosine similarity: ChromaDB returns L2 distances by
+        default, and they are mapped onto (0, 1] via 1 / (1 + distance), so
+        1.0 is an exact match and the value falls towards 0 with distance.
         """
         col = self._col(collection)
         if where:
