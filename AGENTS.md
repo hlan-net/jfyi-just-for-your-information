@@ -32,7 +32,7 @@ Full framing in [`docs/architecture.md`](docs/architecture.md).
 - **`src/jfyi/analytics.py` & `src/jfyi/database.py`**: Core domain logic and SQLite persistent state operations.
 
 ## Environment & Configuration
-- All application settings are parsed by `pydantic-settings` from environment variables prefixed with `JFYI_` (e.g., `JFYI_DATA_DIR`, `JFYI_MCP_PORT`). See `src/jfyi/config.py` for exact keys.
+- All application settings are parsed by `pydantic-settings` from environment variables prefixed with `JFYI_` (e.g., `JFYI_SINGLE_USER_MODE`, `JFYI_ENABLE_VECTOR_DB`). Host, port and data directory are CLI options (`--host`, `--port`, `--data-dir`), not environment settings. See `src/jfyi/config.py` for exact keys.
 - When running via Docker, port 8080 is used by default for both the MCP SSE transport and the Web Dashboard.
 - Optional features require extras and env flags:
   - **Vector search**: `pip install -e ".[vector]"` + `JFYI_ENABLE_VECTOR_DB=true`
