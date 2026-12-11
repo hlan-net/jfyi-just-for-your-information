@@ -57,17 +57,19 @@ def _warn_if_ephemeral_secret() -> None:
         console.print(f"[bold yellow]WARNING:[/bold yellow] {message}")
 
 
-def _authenticate(request, db, settings) -> int | None:
+async def _authenticate(request, db, settings) -> int | None:
     from .auth import mcp_user_id_from_headers
 
+    # The user lookups are synchronous SQLite reads; run them off the event loop
+    # so an authenticated request does not stall every other connection.
     if settings.single_user_mode:
-        user = db.get_user_by_email("local@jfyi.internal")
+        user = await asyncio.to_thread(db.get_user_by_email, "local@jfyi.internal")
         return user["id"] if user else None
 
     # A valid signature is not enough: the token outlives the account, so a
     # deleted user's token must stop working.
     user_id = mcp_user_id_from_headers(request.headers)
-    if user_id is None or not db.get_user_by_id(user_id):
+    if user_id is None or not await asyncio.to_thread(db.get_user_by_id, user_id):
         return None
     return user_id
 
@@ -105,7 +107,7 @@ def _build_sse_handler(db, analytics, sse_transport, build_mcp_server, settings,
     from starlette.requests import Request
 
     async def handle_sse(request: Request):
-        user_id = _authenticate(request, db, settings)
+        user_id = await _authenticate(request, db, settings)
         if not user_id:
             return _unauthorized(request)
 
@@ -142,7 +144,7 @@ def _build_streamable_handler(db, analytics, build_mcp_server, settings, retriev
     logging.getLogger("mcp.server.streamable_http_manager").setLevel(logging.WARNING)
 
     async def handle_streamable(request: Request):
-        user_id = _authenticate(request, db, settings)
+        user_id = await _authenticate(request, db, settings)
         if not user_id:
             return _unauthorized(request)
 

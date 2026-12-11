@@ -10,6 +10,7 @@ transport rather than against mocks. They are the safety net for the MCP SDK
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any
 
 import httpx
@@ -132,6 +133,23 @@ async def test_token_of_deleted_user_is_rejected(client, db):
     assert db.delete_user(2)
     resp = await _post(client, _rpc("tools/list"), token=token)
     assert resp.status_code == 401
+
+
+async def test_user_lookup_runs_off_the_event_loop(client, db, monkeypatch):
+    """The per-request account check is a SQLite read; it must not block the loop."""
+    loop_thread = threading.get_ident()
+    lookup_threads: list[int] = []
+    original = db.get_user_by_id
+
+    def recording_get_user_by_id(user_id):
+        lookup_threads.append(threading.get_ident())
+        return original(user_id)
+
+    monkeypatch.setattr(db, "get_user_by_id", recording_get_user_by_id)
+    resp = await _post(client, _rpc("tools/list"), token=create_mcp_jwt(1))
+    assert resp.status_code == 200, resp.text
+    assert lookup_threads
+    assert loop_thread not in lookup_threads
 
 
 # ── Stateless Streamable HTTP ──────────────────────────────────────────────────
