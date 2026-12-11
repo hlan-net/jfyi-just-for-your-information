@@ -16,6 +16,14 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 - **Analytics**: friction score is clamped to `[0, 1]` for negative latency / edit counts.
 - **Storage**: deleting a user removes their artifact files from disk; expired short-term memory rows are swept on write.
 - **Accounts**: merging an admin account into a regular one keeps the admin role (merging the only admin used to leave the instance without one).
+- **Dashboard sessions expire server-side**: the session cookie is now timestamped and refused once older than `JFYI_SESSION_TTL_SECONDS`; previously the TTL only set the browser's `max-age`, so a copied cookie stayed valid indefinitely. **Upgrade note:** existing dashboard sessions are invalidated once; MCP tokens are unaffected.
+- **Start-up warning for an unset `JFYI_JWT_SECRET`**: outside single-user mode, `serve` / `dashboard` warn that the generated per-process secret invalidates every token and session on restart.
+- **`run_local_script`**: new `JFYI_ENABLE_LOCAL_SCRIPTS` (default `true`) switches the tool off; the interpreter runs in isolated mode (`-I`, so `/tmp` is not on `sys.path`), in its own process group (the timeout kills child processes too), and non-UTF-8 output no longer raises. It is still not a sandbox.
+- **REST validation**: `confidence` outside `[0, 1]` and unknown rule `scope` values are rejected (422); a non-numeric `priorities` key in `/api/profile/notes/synthesize` is a 422 instead of a 500; negative `limit` / `days` / `weeks` no longer lift the caps (SQLite reads `LIMIT -1` as unlimited).
+- **CSV export**: text cells beginning with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'` (CSV / formula injection). JSON exports are unchanged.
+- **DLP**: the `bearer_token` rule no longer redacts prose such as "the bearer of bad news"; the token must contain a digit, an inner `.` `_` `~` `+`, or be 16+ characters.
+- **Account merge and the vector index**: notes, rules and episodic entries are re-indexed for the surviving account (only journal entries were), so merged data is visible to semantic search without a restart. A failure to prune stale journal vectors at start-up is logged instead of swallowed.
+- **Event loop**: eight REST read handlers now run their SQLite query through `asyncio.to_thread`.
 - **Dependencies**: removed unused `sqlalchemy` and `aiosqlite`; `python-multipart` (needed by the OAuth token endpoint) is now declared explicitly.
 - **Ops / CI / docs**: docker-compose healthcheck probes the unauthenticated `/api/system/status` (it probed an authenticated route and never went healthy); CI runs `ruff format --check` and caches the ONNX model the tests actually download; `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` no longer describe SQLAlchemy persistence or unread `JFYI_DB_PATH` / `JFYI_DATA_DIR` settings.
 
