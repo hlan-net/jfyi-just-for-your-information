@@ -31,6 +31,7 @@ This is a pure read-side feature: no schema changes, no new dependencies (Python
 | `GET /api/export/all?format=json` | Full bundle — every user-scoped table in one JSON document, suitable for backup/restore |
 
 - Responses set `Content-Disposition: attachment; filename="jfyi-<kind>-<date>.<ext>"` so browsers download rather than render.
+- CSV text cells that begin with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'` so a spreadsheet does not evaluate them as formulas. JSON exports are unaffected; use JSON for a lossless copy.
 - CSV exports flatten one table per request; the `all` bundle is JSON-only (CSV cannot represent the nested structure cleanly).
 - A `?since=<ISO-date>` query param on `interactions` allows incremental pulls.
 

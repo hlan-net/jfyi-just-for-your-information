@@ -22,13 +22,13 @@ jobs:
           python-version: "3.14"
           cache: pip
 
-      - name: Cache sentence-transformers models
+      # The vector tests embed with ChromaDB's default ONNX MiniLM model, which
+      # chromadb downloads (~80 MB) to this path on first use.
+      - name: Cache ChromaDB ONNX embedding model
         uses: actions/cache@v6
         with:
-          path: ~/.cache/torch/sentence_transformers
-          key: sentence-transformers-v1-${{ runner.os }}
-          restore-keys: |
-            sentence-transformers-v1-
+          path: ~/.cache/chroma/onnx_models
+          key: chroma-onnx-minilm-v1-${{ runner.os }}
 
       - name: Install dependencies
         run: |
@@ -36,6 +36,9 @@ jobs:
 
       - name: Lint with ruff
         run: ruff check src/ tests/
+
+      - name: Check formatting with ruff
+        run: ruff format --check src/ tests/
 
       - name: Run tests
         run: pytest --cov=jfyi --cov-report=term-missing --cov-report=xml

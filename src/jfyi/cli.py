@@ -33,36 +33,45 @@ def _get_db_and_analytics(data_dir: Path):
     return db, analytics, retriever
 
 
-def _authenticate(request, db, settings, verify_mcp_jwt) -> int | None:
+def _ephemeral_secret_warning(settings) -> str | None:
+    """Return a warning when the signing secret will not survive a restart.
+
+    ``jwt_secret`` defaults to a random per-process value. Outside single-user
+    mode that silently invalidates every MCP token and dashboard session each
+    time the process restarts.
+    """
+    if settings.single_user_mode or "jwt_secret" in settings.model_fields_set:
+        return None
+    return (
+        "JFYI_JWT_SECRET is not set: a random secret was generated for this process. "
+        "Every MCP token and dashboard session stops working when the server restarts. "
+        "Set JFYI_JWT_SECRET to a long random value to keep them valid."
+    )
+
+
+def _warn_if_ephemeral_secret() -> None:
+    from .config import settings
+
+    message = _ephemeral_secret_warning(settings)
+    if message:
+        console.print(f"[bold yellow]WARNING:[/bold yellow] {message}")
+
+
+async def _authenticate(request, db, settings) -> int | None:
+    from .auth import mcp_user_id_from_headers
+
+    # The user lookups are synchronous SQLite reads; run them off the event loop
+    # so an authenticated request does not stall every other connection.
     if settings.single_user_mode:
-        user = db.get_user_by_email("local@jfyi.internal")
+        user = await asyncio.to_thread(db.get_user_by_email, "local@jfyi.internal")
         return user["id"] if user else None
 
-    token = None
-
-    # 1. Authorization: Bearer <token> (case-insensitive scheme check)
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        parts = auth_header.split(" ", 1)
-        if len(parts) > 1:
-            token = parts[1].strip()
-
-    # 2. X-MCP-Token: <token>
-    if not token:
-        token = request.headers.get("x-mcp-token")
-
-    # 3. X-Agy-Token: <token> (Support for the new Antigravity CLI)
-    if not token:
-        token = request.headers.get("x-agy-token")
-
-    if token:
-        payload = verify_mcp_jwt(token)
-        if payload and "sub" in payload:
-            try:
-                return int(payload["sub"])
-            except (ValueError, TypeError):
-                pass
-    return None
+    # A valid signature is not enough: the token outlives the account, so a
+    # deleted user's token must stop working.
+    user_id = mcp_user_id_from_headers(request.headers)
+    if user_id is None or not await asyncio.to_thread(db.get_user_by_id, user_id):
+        return None
+    return user_id
 
 
 def _unauthorized(request=None):
@@ -93,14 +102,27 @@ def _init_options(mcp_server):
     )
 
 
-def _build_sse_handler(
-    db, analytics, sse_transport, build_mcp_server, settings, verify_mcp_jwt, retriever=None
-):
+def _session_principal(user_id: int):
+    """The SDK principal that binds a legacy SSE session to a JFYI user.
+
+    ``SseServerTransport`` records ``scope["user"]`` when a session opens and
+    answers 404 to any message whose ``scope["user"]`` differs, so setting the
+    same principal on both requests ties the session to the user who opened it.
+    """
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.auth.provider import AccessToken
+
+    return AuthenticatedUser(
+        AccessToken(token="", client_id=f"jfyi-user:{user_id}", scopes=[], subject=str(user_id))
+    )
+
+
+def _build_sse_handler(db, analytics, sse_transport, build_mcp_server, settings, retriever=None):
     """Legacy MCP SSE transport (GET to open long-poll; POST /mcp/messages/ for JSON-RPC)."""
     from starlette.requests import Request
 
     async def handle_sse(request: Request):
-        user_id = _authenticate(request, db, settings, verify_mcp_jwt)
+        user_id = await _authenticate(request, db, settings)
         if not user_id:
             return _unauthorized(request)
 
@@ -108,6 +130,7 @@ def _build_sse_handler(
 
         class SseResponse:
             async def __call__(self, scope, receive, send):
+                scope = {**scope, "user": _session_principal(user_id)}
                 async with sse_transport.connect_sse(scope, receive, send) as (
                     read_stream,
                     write_stream,
@@ -119,9 +142,28 @@ def _build_sse_handler(
     return handle_sse
 
 
-def _build_streamable_handler(
-    db, analytics, build_mcp_server, settings, verify_mcp_jwt, retriever=None
-):
+def _build_message_handler(db, sse_transport, settings):
+    """Authenticate every JSON-RPC message posted to a legacy SSE session.
+
+    The SDK's SSE client posts messages with the same headers (and token) it
+    opened the stream with, so each message is authenticated like any other
+    MCP request: a deleted account's session stops accepting messages, and a
+    session only accepts messages from the user who opened it.
+    """
+    from starlette.requests import Request
+
+    async def handle_message(scope, receive, send):
+        request = Request(scope, receive)
+        user_id = await _authenticate(request, db, settings)
+        if not user_id:
+            return await _unauthorized(request)(scope, receive, send)
+        scope = {**scope, "user": _session_principal(user_id)}
+        await sse_transport.handle_post_message(scope, receive, send)
+
+    return handle_message
+
+
+def _build_streamable_handler(db, analytics, build_mcp_server, settings, retriever=None):
     """MCP Streamable HTTP transport (single POST endpoint, stateless per request).
 
     Authentication is HTTP-level (401 + ``WWW-Authenticate`` carrying the OAuth
@@ -139,7 +181,7 @@ def _build_streamable_handler(
     logging.getLogger("mcp.server.streamable_http_manager").setLevel(logging.WARNING)
 
     async def handle_streamable(request: Request):
-        user_id = _authenticate(request, db, settings, verify_mcp_jwt)
+        user_id = await _authenticate(request, db, settings)
         if not user_id:
             return _unauthorized(request)
 
@@ -162,7 +204,8 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
     """Attach both MCP transports to the dashboard app.
 
     - ``GET /mcp/sse`` opens a legacy SSE long-poll stream; its JSON-RPC
-      messages arrive on ``POST /mcp/messages/``.
+      messages arrive on ``POST /mcp/messages/``, each authenticated and
+      bound to the user who opened the stream.
     - ``POST /mcp`` (canonical) and ``POST /mcp/sse`` are MCP Streamable HTTP,
       stateless per request — the transport Claude Code, Gemini, Cursor and
       opencode use. A fresh MCP server bound to the authenticated user is built
@@ -173,7 +216,6 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
     """
     from mcp.server.sse import SseServerTransport
 
-    from .auth import verify_mcp_jwt
     from .config import settings
     from .server import build_mcp_server
 
@@ -185,22 +227,21 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
         sse_transport,
         build_mcp_server,
         settings,
-        verify_mcp_jwt,
         retriever=retriever,
     )
+    handle_message = _build_message_handler(db, sse_transport, settings)
     handle_streamable = _build_streamable_handler(
         db,
         analytics,
         build_mcp_server,
         settings,
-        verify_mcp_jwt,
         retriever=retriever,
     )
 
     web_app.add_route("/mcp/sse", handle_sse, methods=["GET", "HEAD", "OPTIONS"])
     web_app.add_route("/mcp", handle_streamable, methods=["POST", "DELETE"])
     web_app.add_route("/mcp/sse", handle_streamable, methods=["POST", "DELETE"])
-    web_app.mount("/mcp/messages/", app=sse_transport.handle_post_message)
+    web_app.mount("/mcp/messages/", app=handle_message)
     return web_app
 
 
@@ -237,6 +278,7 @@ def serve(
         console.print(
             f"[cyan]Starting JFYI MCP server v{__version__} (SSE) on {host}:{port}…[/cyan]"
         )
+        _warn_if_ephemeral_secret()
         import uvicorn
 
         from .web.app import create_app
@@ -262,5 +304,6 @@ def dashboard(
     from .web.app import create_app
 
     web_app = create_app(db, analytics)
+    _warn_if_ephemeral_secret()
     console.print(f"[cyan]Starting JFYI Dashboard v{__version__} on http://{host}:{port}[/cyan]")
     uvicorn.run(web_app, host=host, port=port)

@@ -71,7 +71,7 @@ The application is a single Python package (`src/jfyi/`) serving three roles fro
 
 **Data flow:** CLI (`cli.py`, Typer) → constructs `Database` + `AnalyticsEngine` → passes them to both the MCP server and FastAPI app. In SSE mode, the MCP SSE endpoint is mounted onto the FastAPI app via Starlette ASGI.
 
-**Persistence:** SQLite via SQLAlchemy + aiosqlite, stored at `JFYI_DB_PATH` (default `/data/jfyi.db`). Optional ChromaDB vector search is gated behind the `vector` extra and `JFYI_ENABLE_VECTOR_DB=true`.
+**Persistence:** SQLite via the standard-library `sqlite3` module (`database.py`; synchronous — call it through `asyncio.to_thread()` from async code), stored at `<data-dir>/jfyi.db` (`--data-dir`, default `/data`). Schema migrations are forward-only and tracked by `PRAGMA user_version`. Optional ChromaDB vector search is gated behind the `vector` extra and `JFYI_ENABLE_VECTOR_DB=true`.
 
 **Configuration:** All settings via `pydantic-settings` with `JFYI_` env prefix (see `config.py`). Supports `.env` files.
 

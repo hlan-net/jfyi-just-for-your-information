@@ -78,6 +78,7 @@ env:
   # JFYI_DLP_ENABLED: "true"   # Set to "false" to bypass PII redaction in local dev
   # JFYI_INFERENCE_ENABLED: "true"   # Enable background LLM inference of profile notes from friction events
   # JFYI_ENABLE_CLUSTERING: "true"   # Enable on-demand K-Means friction event clustering (requires cluster extra)
+  # JFYI_ENABLE_LOCAL_SCRIPTS: "true"   # run_local_script: off by default unless JFYI_SINGLE_USER_MODE=true; set to opt in
 
 # JWT / session secret — stable across pod restarts and upgrades.
 # If existingSecret is set, the chart reads JFYI_JWT_SECRET from that Secret.

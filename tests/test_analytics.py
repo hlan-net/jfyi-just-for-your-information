@@ -172,3 +172,15 @@ def test_alignment_score_inverse_of_correction_rate(engine):
     p = profiles[0]
     assert p.correction_rate_pct == pytest.approx(50.0)
     assert p.alignment_score == pytest.approx(50.0)
+
+
+@pytest.mark.parametrize(
+    "latency,edits",
+    [(-600.0, 0), (-1.0, 50), (10.0, -30), (1e9, 10**6)],
+)
+def test_friction_score_stays_in_unit_interval(tmp_path, latency, edits):
+    """Out-of-range client input must not push the score outside [0, 1]."""
+    engine = AnalyticsEngine(Database(tmp_path / "t.db"))
+    score, factors = engine.compute_friction_score(True, latency, num_edits=edits)
+    assert 0.0 <= score <= 1.0
+    assert all(0.0 <= v <= 1.0 for v in factors.values())

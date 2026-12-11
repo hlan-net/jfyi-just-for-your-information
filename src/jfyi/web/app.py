@@ -8,7 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 if TYPE_CHECKING:
     from ..inference import InferenceEngine
@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -28,9 +28,9 @@ from ..auth import (
     create_mcp_jwt,
     create_session_cookie,
     get_oauth_client_name,
+    mcp_user_id_from_headers,
     oauth,
     register_oauth_clients,
-    verify_mcp_jwt,
     verify_session_cookie,
 )
 from ..config import settings
@@ -50,6 +50,12 @@ class SynthesisConfigBody(BaseModel):
     model: str = ""  # empty + 'server' = discover from /v1/models
     api_key: str | None = None  # None = keep existing stored key; unused for 'server'
     base_url: str | None = None
+
+
+# A rule's confidence is a probability-like weight; the decay and budget code
+# assumes it stays within [0, 1].
+Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
+RuleScope = Literal["global", "project", "agent"]
 
 
 class SynthesizeRequest(BaseModel):
@@ -72,14 +78,14 @@ class SynthesizeApplyRequest(BaseModel):
 class NoteCreate(BaseModel):
     text: str
     category: str = "general"
-    confidence: float = 1.0
+    confidence: Confidence = 1.0
     agent_name: str | None = None
 
 
 class NoteUpdate(BaseModel):
     text: str
     category: str
-    confidence: float
+    confidence: Confidence
     agent_name: str | None = None
 
 
@@ -87,9 +93,9 @@ class RuleCreate(BaseModel):
     text: str
     category: str = "general"
     source_note_ids: list[int] = []
-    scope: str = "global"
+    scope: RuleScope = "global"
     project_id: str | None = None
-    confidence: float = 0.5
+    confidence: Confidence = 0.5
 
 
 class RuleValidateRequest(BaseModel):
@@ -99,9 +105,9 @@ class RuleValidateRequest(BaseModel):
 class RuleUpdate(BaseModel):
     text: str
     category: str
-    scope: str = "global"
+    scope: RuleScope = "global"
     project_id: str | None = None
-    confidence: float | None = None
+    confidence: Confidence | None = None
 
 
 class InteractionCreate(BaseModel):
@@ -175,30 +181,7 @@ def get_current_user(request: Request, db: Database = Depends(get_db)) -> dict[s
             user_id = payload.get("user_id")
 
     if not user_id:
-        token = None
-
-        # 1. Authorization: Bearer <token> (case-insensitive scheme check)
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.lower().startswith("bearer "):
-            parts = auth_header.split(" ", 1)
-            if len(parts) > 1:
-                token = parts[1].strip()
-
-        # 2. X-MCP-Token: <token>
-        if not token:
-            token = request.headers.get("X-MCP-Token")
-
-        # 3. X-Agy-Token: <token> (Support for the new Antigravity CLI)
-        if not token:
-            token = request.headers.get("X-Agy-Token")
-
-        if token:
-            payload = verify_mcp_jwt(token)
-            if payload and "sub" in payload:
-                try:
-                    user_id = int(payload["sub"])
-                except (ValueError, TypeError):
-                    pass
+        user_id = mcp_user_id_from_headers(request.headers)
 
     if not user_id:
         raise HTTPException(status_code=401, detail="Unauthorized")
@@ -437,6 +420,24 @@ def _register_system_api(app: FastAPI) -> None:
         return {"status": "success", "id": idp_id}
 
 
+OAUTH_AUTHORIZE_PATH = "/mcp/oauth/authorize"
+
+
+def _oauth_resume_path(next_url: str) -> str | None:
+    """Where to send the browser after login to resume an MCP OAuth flow.
+
+    ``oauth_next`` is a plain cookie, so its value cannot be trusted as a
+    redirect target. Only the authorize endpoint is ever stored in it; return
+    that as a same-origin relative path and ignore anything else.
+    """
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(next_url)
+    if parts.path != OAUTH_AUTHORIZE_PATH:
+        return None
+    return f"{OAUTH_AUTHORIZE_PATH}?{parts.query}" if parts.query else OAUTH_AUTHORIZE_PATH
+
+
 def _register_auth_api(app: FastAPI) -> None:
     @app.get("/auth/login/{provider}", responses={404: {"description": "Provider not found"}})
     async def login(request: Request, provider: str, db: DBDep, merge: bool = False):
@@ -505,7 +506,12 @@ def _register_auth_api(app: FastAPI) -> None:
         merge_intent_id = None
         merge_cookie = request.cookies.get("jfyi_merge_intent")
         if merge_cookie:
-            merge_intent_id = int(merge_cookie)
+            # The cookie is client-controlled; a malformed value means "no intent",
+            # not a 500 in the middle of a login.
+            try:
+                merge_intent_id = int(merge_cookie)
+            except ValueError:
+                merge_intent_id = None
 
         # CASE A: User is logged in AND explicitly requested a merge
         if session_user_id and merge_intent_id == session_user_id:
@@ -557,7 +563,9 @@ def _register_auth_api(app: FastAPI) -> None:
         response.delete_cookie("jfyi_merge_intent")
         next_url = request.cookies.get("oauth_next")
         if next_url:
-            response.headers["Location"] = next_url
+            resume = _oauth_resume_path(next_url)
+            if resume:
+                response.headers["Location"] = resume
             response.delete_cookie("oauth_next")
         return response
 
@@ -643,7 +651,7 @@ def _register_profile_api(app: FastAPI) -> None:
     async def get_notes(
         current_user: CurrentUser, db: DBDep, category: str | None = None
     ) -> list[dict[str, Any]]:
-        return db.get_notes(user_id=current_user["id"], category=category)
+        return await asyncio.to_thread(db.get_notes, user_id=current_user["id"], category=category)
 
     @app.post("/api/profile/notes", status_code=201)
     async def create_note(body: NoteCreate, current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
@@ -834,6 +842,7 @@ def _register_synthesis_api(app: FastAPI) -> None:
         "/api/profile/notes/synthesize",
         responses={
             400: {"description": "No config or insufficient notes"},
+            422: {"description": "priorities keys are not note ids"},
             502: {"description": "LLM synthesis failed"},
         },
     )
@@ -854,7 +863,10 @@ def _register_synthesis_api(app: FastAPI) -> None:
         if len(notes) < 2:
             raise HTTPException(status_code=400, detail="Select at least 2 notes to synthesize.")
 
-        priorities = {int(k): v for k, v in body.priorities.items()}
+        try:
+            priorities = {int(k): v for k, v in body.priorities.items()}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="priorities keys must be note ids") from exc
         if cfg["provider"] == SERVER_PROVIDER:
             synthesizer = RuleSynthesizer.from_server_config(model=cfg["model"] or None)
             if synthesizer is None:
@@ -936,7 +948,12 @@ def _register_analytics_api(app: FastAPI) -> None:
     async def get_friction_events(
         current_user: CurrentUser, db: DBDep, agent_id: int | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
-        return db.get_friction_events(user_id=current_user["id"], agent_id=agent_id, limit=limit)
+        return await asyncio.to_thread(
+            db.get_friction_events,
+            user_id=current_user["id"],
+            agent_id=agent_id,
+            limit=max(limit, 0),
+        )
 
     @app.post("/api/interactions", status_code=201)
     async def record_interaction(
@@ -965,37 +982,41 @@ def _register_analytics_api(app: FastAPI) -> None:
 def _register_developer_api(app: FastAPI) -> None:
     @app.get("/api/developer/summary")
     async def developer_summary(current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
-        return db.developer_summary(current_user["id"])
+        return await asyncio.to_thread(db.developer_summary, current_user["id"])
 
     @app.get("/api/developer/trend")
     async def developer_trend(
         current_user: CurrentUser, db: DBDep, days: int = 30
     ) -> list[dict[str, Any]]:
-        return db.developer_trend(current_user["id"], days=min(days, 365))
+        return await asyncio.to_thread(
+            db.developer_trend, current_user["id"], days=max(1, min(days, 365))
+        )
 
     @app.get("/api/developer/friction-by-agent")
     async def developer_friction_by_agent(
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
-        return db.developer_friction_by_agent(current_user["id"])
+        return await asyncio.to_thread(db.developer_friction_by_agent, current_user["id"])
 
     @app.get("/api/developer/rule-accumulation")
     async def developer_rule_accumulation(
         current_user: CurrentUser, db: DBDep, weeks: int = 12
     ) -> list[dict[str, Any]]:
-        return db.developer_rule_accumulation(current_user["id"], weeks=min(weeks, 52))
+        return await asyncio.to_thread(
+            db.developer_rule_accumulation, current_user["id"], weeks=max(1, min(weeks, 52))
+        )
 
     @app.get("/api/developer/latency-distribution")
     async def developer_latency_distribution(
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
-        return db.developer_latency_distribution(current_user["id"])
+        return await asyncio.to_thread(db.developer_latency_distribution, current_user["id"])
 
     @app.get("/api/developer/rule-confidence")
     async def developer_rule_confidence(
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
-        return db.developer_rule_confidence(current_user["id"])
+        return await asyncio.to_thread(db.developer_rule_confidence, current_user["id"])
 
     @app.get("/api/developer/retirement-queue")
     async def developer_retirement_queue(
@@ -1034,7 +1055,9 @@ def _register_developer_api(app: FastAPI) -> None:
     async def developer_vibe_matches(
         current_user: CurrentUser, db: DBDep, limit: int = 20
     ) -> list[dict[str, Any]]:
-        return db.get_vibe_matches(current_user["id"], limit=min(limit, 100))
+        return await asyncio.to_thread(
+            db.get_vibe_matches, current_user["id"], limit=max(0, min(limit, 100))
+        )
 
     @app.get("/api/analytics/friction-clusters")
     async def analytics_friction_clusters(
@@ -1396,8 +1419,59 @@ def _register_export_api(app: FastAPI) -> None:
         return _json_response(bundle, "backup")
 
 
+# Authorization codes are single-use and short-lived (RFC 6749 §4.1.2 recommends ≤10 min).
+OAUTH_CODE_TTL_SECONDS = 600
+# What POST /mcp/oauth/token reports as expires_in — must match the issued JWT's lifetime.
+MCP_TOKEN_TTL_DAYS = 365
+
+
+def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
+    """Check the RFC 7636 code_verifier against the challenge stored with the code.
+
+    A code issued without a challenge has nothing to verify. Once a challenge was
+    sent, the verifier is mandatory — otherwise an intercepted code could be
+    redeemed by anyone, since MCP clients are public (no client secret). A
+    stored challenge that is empty or blank never verifies.
+    """
+    import base64
+    import hashlib
+    import hmac
+
+    challenge = code_data.get("code_challenge")
+    if challenge is None:
+        return True
+    if not isinstance(challenge, str) or not challenge.strip():
+        return False
+    if not isinstance(code_verifier, str) or not code_verifier:
+        return False
+    method = code_data.get("code_challenge_method") or "plain"
+    if method == "S256":
+        digest = hashlib.sha256(code_verifier.encode("utf-8")).digest()
+        expected = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    elif method == "plain":
+        expected = code_verifier
+    else:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), str(challenge).encode("utf-8"))
+
+
+def _redirect_uri_matches(code_data: dict[str, Any], redirect_uri: Any) -> bool:
+    """Check the token request's redirect_uri against the one the code was issued for.
+
+    RFC 6749 §4.1.3: when ``/authorize`` received a redirect_uri (it always does
+    here), the token request must repeat it and the two must be identical. A
+    code issued with a PKCE challenge may omit it: the verified code_verifier
+    already binds the code to the client that started the flow (OAuth 2.1,
+    RFC 9700 §2.1.1). When it is sent, it must match either way.
+    """
+    if redirect_uri is None:
+        return bool(code_data.get("code_challenge"))
+    return redirect_uri == code_data["redirect_uri"]
+
+
 def _register_oauth_server_api(app: FastAPI) -> None:
     import secrets
+    import time
     from urllib.parse import urlencode, urlparse
 
     _ALLOWED_REDIRECT_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -1417,6 +1491,7 @@ def _register_oauth_server_api(app: FastAPI) -> None:
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "response_types_supported": ["code"],
             "token_endpoint_auth_methods_supported": ["none"],
+            "code_challenge_methods_supported": ["S256", "plain"],
         }
 
     # For MCP dynamic registration
@@ -1457,7 +1532,14 @@ def _register_oauth_server_api(app: FastAPI) -> None:
         if not user_id:
             auth_url = str(request.url)
             response = RedirectResponse(url="/")
-            response.set_cookie("oauth_next", auth_url, max_age=300)
+            response.set_cookie(
+                "oauth_next",
+                auth_url,
+                httponly=True,
+                secure=True,  # same policy as jfyi_session, which this flow resumes into
+                max_age=300,
+                samesite="lax",
+            )
             return response
 
         # Validate redirect_uri: only localhost/loopback allowed (MCP CLI OAuth).
@@ -1471,9 +1553,34 @@ def _register_oauth_server_api(app: FastAPI) -> None:
                 },
             )
 
+        # PKCE is optional, but a code_challenge that is sent must carry a value.
+        if code_challenge is not None and not code_challenge.strip():
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "invalid_request",
+                    "error_description": "code_challenge must not be empty",
+                },
+            )
+
+        if code_challenge and (code_challenge_method or "plain") not in ("S256", "plain"):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "invalid_request",
+                    "error_description": "code_challenge_method must be S256 or plain",
+                },
+            )
+
+        # Drop expired codes so abandoned flows cannot grow the store without bound.
+        now = time.monotonic()
+        for stale in [c for c, d in auth_codes.items() if d["expires_at"] <= now]:
+            auth_codes.pop(stale, None)
+
         # Generate authorization code
         code = secrets.token_urlsafe(32)
         auth_codes[code] = {
+            "expires_at": now + OAUTH_CODE_TTL_SECONDS,
             "user_id": user_id,
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -1494,23 +1601,44 @@ def _register_oauth_server_api(app: FastAPI) -> None:
         if grant_type == "authorization_code":
             code = form_data.get("code")
             client_id = form_data.get("client_id")
-            # redirect_uri = form_data.get("redirect_uri")
 
-            if not code or code not in auth_codes:
+            if not isinstance(code, str) or code not in auth_codes:
                 return JSONResponse(status_code=400, content={"error": "invalid_grant"})
 
+            # Single use: the code is consumed even when a later check fails.
             code_data = auth_codes.pop(code)
+
+            if code_data["expires_at"] <= time.monotonic():
+                return JSONResponse(status_code=400, content={"error": "invalid_grant"})
 
             if code_data["client_id"] != client_id:
                 return JSONResponse(status_code=400, content={"error": "invalid_client"})
 
+            if not _pkce_verified(code_data, form_data.get("code_verifier")):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "invalid_grant",
+                        "error_description": "PKCE verification failed",
+                    },
+                )
+
+            if not _redirect_uri_matches(code_data, form_data.get("redirect_uri")):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "invalid_grant",
+                        "error_description": "redirect_uri does not match the authorize request",
+                    },
+                )
+
             # Create a long-lived JWT for the MCP Server
-            access_token = create_mcp_jwt(code_data["user_id"])
+            access_token = create_mcp_jwt(code_data["user_id"], MCP_TOKEN_TTL_DAYS)
 
             return {
                 "access_token": access_token,
                 "token_type": "Bearer",
-                "expires_in": 315360000,  # 10 years for MCP tokens
+                "expires_in": MCP_TOKEN_TTL_DAYS * 86400,
             }
         else:
             return JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})

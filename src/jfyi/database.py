@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -15,9 +16,14 @@ from .prompt import sanitize_rule
 if TYPE_CHECKING:
     from .vector import VectorStore
 
+logger = logging.getLogger(__name__)
+
 
 class Database:
     """SQLite database manager for JFYI persistent state."""
+
+    # PRAGMA user_version after all migrations have run.
+    SCHEMA_VERSION = 17
 
     def __init__(self, db_path: Path, vector_store: VectorStore | None = None) -> None:
         self.db_path = db_path
@@ -32,8 +38,13 @@ class Database:
 
         Re-indexes every existing note into the `notes` collection and removes
         stale `rules` entries whose IDs match notes (those came from the
-        pre-v2.9 single `profile_rules` table). Curated rules are re-indexed
-        from `profile_rules` separately.
+        pre-v2.9 single `profile_rules` table). Curated rules and journal
+        entries are re-indexed from their tables too, so entries whose owner
+        changed (account merge) regain the right ``user_id`` metadata even if
+        the post-merge reindex failed. Episodic memory, the append-heavy
+        collection, is compared with the index first: only entries that are
+        missing or whose ``user_id`` / ``session_id`` metadata differs are
+        re-indexed, so an unchanged history is not re-embedded on every start.
 
         Safe to run on every startup: ChromaDB upsert is idempotent, and any
         IDs without a backing row are quietly ignored.
@@ -51,6 +62,9 @@ class Database:
                 journal_rows = conn.execute(
                     "SELECT id, user_id, title, content_md, entry_type, project_id, "
                     "entry_date, source FROM journal_entries"
+                ).fetchall()
+                episodic_rows = conn.execute(
+                    "SELECT id, session_id, user_id, summary FROM episodic_memory"
                 ).fetchall()
         except sqlite3.OperationalError:
             # Tables not present (pre-migration call path); nothing to reconcile.
@@ -89,6 +103,7 @@ class Database:
                 self._journal_text(r["title"], r["content_md"]),
                 self._journal_vector_meta(dict(r)),
             )
+        self._reconcile_episodic_vectors([dict(r) for r in episodic_rows])
         try:
             live_journal_ids = {str(r["id"]) for r in journal_rows}
             stored = self._vs._col("journal").get(include=[])
@@ -96,7 +111,23 @@ class Database:
             if stale_ids:
                 self._vs.delete("journal", ids=stale_ids)
         except Exception:
-            pass
+            logger.warning("Could not prune stale journal vector entries", exc_info=True)
+
+    def _reconcile_episodic_vectors(self, episodic_rows: list[dict[str, Any]]) -> None:
+        """Re-index the episodic rows whose vector entry is missing or has the wrong owner."""
+        try:
+            indexed = self._vs.metadata_by_id("episodic")
+        except Exception:
+            logger.warning(
+                "Could not read the episodic vector index; re-indexing every entry", exc_info=True
+            )
+            indexed = None
+        for r in episodic_rows:
+            meta = {"session_id": r["session_id"], "user_id": r["user_id"]}
+            current = indexed.get(r["id"]) if indexed is not None else None
+            if current is not None and all(current.get(k) == v for k, v in meta.items()):
+                continue
+            self._vs.add("episodic", r["id"], r["summary"] or "", meta)
 
     @contextmanager
     def _conn(self):
@@ -540,12 +571,62 @@ class Database:
                 PRAGMA user_version = 16;
             """)
 
+    # v16 -> v17 rebuild of inference_log, executed in order inside a single
+    # transaction by _migrate_17_onwards.
+    _V17_REBUILD: tuple[str, ...] = (
+        """
+        CREATE TABLE inference_log_v17 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            friction_event_id INTEGER NOT NULL
+                REFERENCES friction_events(id) ON DELETE CASCADE,
+            note_id INTEGER
+                REFERENCES profile_notes(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(friction_event_id)
+        )
+        """,
+        """
+        INSERT INTO inference_log_v17
+            (id, user_id, friction_event_id, note_id, created_at)
+            SELECT id, user_id, friction_event_id, note_id, created_at
+            FROM inference_log
+        """,
+        "DROP TABLE inference_log",
+        "ALTER TABLE inference_log_v17 RENAME TO inference_log",
+        "CREATE INDEX IF NOT EXISTS idx_inference_log_user ON inference_log(user_id)",
+    )
+
+    def _migrate_17_onwards(self, conn: sqlite3.Connection, version: int) -> None:
+        if version < 17:
+            # inference_log.note_id was NOT NULL … ON DELETE CASCADE, so deleting
+            # an inferred note also deleted the record that its friction event
+            # had been processed — and the engine inferred the same note again
+            # on the next tick. It also left no way to record "processed, but
+            # produced no note". Rebuild with a nullable, SET NULL reference.
+            #
+            # The rebuild runs as one explicit transaction, statement by
+            # statement (executescript() would commit and run each statement
+            # on its own), so an interruption at any step rolls back to the
+            # intact v16 table and the next start-up simply retries.
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in self._V17_REBUILD:
+                    conn.execute(statement)
+                conn.execute("PRAGMA user_version = 17")
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
     def _run_migrations(self) -> None:
         """Apply forward-only, idempotent schema migrations tracked by PRAGMA user_version."""
         with self._conn() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             self._migrate_1_to_8(conn, version)
             self._migrate_9_to_16(conn, version)
+            self._migrate_17_onwards(conn, version)
 
     # ── Rule Injections (Decay + Effectiveness) ───────────────────────────
 
@@ -846,8 +927,23 @@ class Database:
             for col in ("notes", "rules", "journal", "episodic"):
                 self._vs.delete(col, where={"user_id": user_id})
         with self._conn() as conn:
+            # Artifact rows go with the user (ON DELETE CASCADE); their content
+            # lives on disk and would otherwise be orphaned there for good.
+            artifact_paths = [
+                r["path"]
+                for r in conn.execute(
+                    "SELECT path FROM artifacts WHERE user_id=?", (user_id,)
+                ).fetchall()
+            ]
             cur = conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted:
+            for path in artifact_paths:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Could not remove artifact file %s", path, exc_info=True)
+        return deleted
 
     def update_user_admin(self, user_id: int, is_admin: bool) -> bool:
         with self._conn() as conn:
@@ -959,25 +1055,92 @@ class Database:
                         (target_user_id, source_user_id),
                     )
 
+            # The merged account keeps the stronger role. Otherwise merging the
+            # only admin into a regular account leaves the instance with no
+            # admin at all — and no way to grant one from the dashboard.
+            source = conn.execute(
+                "SELECT is_admin FROM users WHERE id = ?", (source_user_id,)
+            ).fetchone()
+            if source and source["is_admin"]:
+                conn.execute("UPDATE users SET is_admin = 1 WHERE id = ?", (target_user_id,))
+
             # Finally delete the source user
             conn.execute("DELETE FROM users WHERE id = ?", (source_user_id,))
 
         if self._vs:
-            with self._conn() as conn:
-                j_rows = conn.execute(
-                    "SELECT id, title, content_md, entry_type, project_id, entry_date, source "
-                    "FROM journal_entries WHERE user_id = ?",
-                    (target_user_id,),
-                ).fetchall()
-                for r in j_rows:
-                    row_dict = dict(r)
-                    row_dict["user_id"] = target_user_id
-                    self._vs.add(
-                        "journal",
-                        str(r["id"]),
-                        self._journal_text(r["title"], r["content_md"]),
-                        self._journal_vector_meta(row_dict),
-                    )
+            try:
+                self._reindex_user_vectors(target_user_id)
+            except Exception:
+                # The merge itself is committed; a stale index is repaired by
+                # the reconcile pass on the next start (_reconcile_vector_indexes
+                # re-upserts notes, rules and journal entries, and episodic entries
+                # whose indexed owner is wrong).
+                logger.exception("Vector reindex after account merge failed")
+
+    def _reindex_user_vectors(self, user_id: int) -> None:
+        """Re-upsert every vector entry owned by ``user_id``.
+
+        Vector metadata carries the owner's ``user_id`` and every query filters
+        on it, so rows that changed owner (account merge) are invisible to
+        semantic search until their metadata is rewritten.
+        """
+        with self._conn() as conn:
+            note_rows = conn.execute(
+                "SELECT id, text, category, agent_name FROM profile_notes WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            rule_rows = conn.execute(
+                "SELECT id, text, category, scope, project_id FROM profile_rules WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            episodic_rows = conn.execute(
+                "SELECT id, session_id, summary FROM episodic_memory WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            j_rows = conn.execute(
+                "SELECT id, title, content_md, entry_type, project_id, entry_date, source "
+                "FROM journal_entries WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        for r in note_rows:
+            self._vs.add(
+                "notes",
+                str(r["id"]),
+                r["text"] or "",
+                {
+                    "user_id": user_id,
+                    "category": r["category"] or "general",
+                    "agent_name": r["agent_name"] or "",
+                },
+            )
+        for r in rule_rows:
+            self._vs.add(
+                "rules",
+                str(r["id"]),
+                r["text"] or "",
+                {
+                    "user_id": user_id,
+                    "category": r["category"] or "general",
+                    "scope": r["scope"] or "global",
+                    "project_id": r["project_id"] or "",
+                },
+            )
+        for r in episodic_rows:
+            self._vs.add(
+                "episodic",
+                r["id"],
+                r["summary"] or "",
+                {"session_id": r["session_id"], "user_id": user_id},
+            )
+        for r in j_rows:
+            row_dict = dict(r)
+            row_dict["user_id"] = user_id
+            self._vs.add(
+                "journal",
+                str(r["id"]),
+                self._journal_text(r["title"], r["content_md"]),
+                self._journal_vector_meta(row_dict),
+            )
 
     def unlink_identity(self, user_id: int, provider: str) -> bool:
         with self._conn() as conn:
@@ -1551,8 +1714,14 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def mark_event_inferred(self, user_id: int, friction_event_id: int, note_id: int) -> None:
-        """Record that a friction event has been processed and produced the given note."""
+    def mark_event_inferred(
+        self, user_id: int, friction_event_id: int, note_id: int | None
+    ) -> None:
+        """Record that a friction event has been processed by the inference engine.
+
+        ``note_id`` is the note it produced, or None when the model's output was
+        unusable — the event is still consumed so it is not retried forever.
+        """
         now = datetime.now(UTC).isoformat()
         with self._conn() as conn:
             conn.execute(
@@ -1966,6 +2135,9 @@ class Database:
         expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
         entry_id = str(uuid.uuid4())
         with self._conn() as conn:
+            # Expired rows are otherwise only removed when their exact key is
+            # read again, so abandoned sessions would accumulate forever.
+            conn.execute("DELETE FROM short_term_memory WHERE expires_at <= ?", (now.isoformat(),))
             conn.execute(
                 "INSERT OR REPLACE INTO short_term_memory"
                 " (id, session_id, user_id, key, value, expires_at, created_at)"

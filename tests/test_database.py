@@ -567,3 +567,164 @@ def test_get_rule_effectiveness_defaults_to_one_for_unserved(db):
     assert len(effectiveness) == 1
     assert effectiveness[0]["effectiveness_factor"] == pytest.approx(1.0)
     assert effectiveness[0]["served_sessions"] == 0
+
+
+# ── Account merge ──────────────────────────────────────────────────────────────
+
+
+def _two_users(tmp_path) -> Database:
+    d = Database(tmp_path / "merge.db")
+    d.create_user("admin@example.com")  # id 1 — first user is admin
+    d.create_user("second@example.com")  # id 2 — regular user
+    return d
+
+
+def test_merge_accounts_moves_data_and_removes_source(tmp_path):
+    d = _two_users(tmp_path)
+    d.link_identity(2, "github", "gh-2")
+    note_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(2, "Keep diffs small", category="style")
+    # Same agent name on both sides: interactions must fold into one agent.
+    a1 = d.get_or_create_agent(1, "claude")
+    a2 = d.get_or_create_agent(2, "claude")
+    d.record_interaction(1, a1, "s1", "p", "r")
+    d.record_interaction(2, a2, "s2", "p", "r")
+
+    d.merge_accounts(2, 1)
+
+    assert d.get_user_by_id(2) is None
+    assert d.get_user_by_identity("github", "gh-2")["id"] == 1
+    assert [n["id"] for n in d.get_notes(1)] == [note_id]
+    assert [r["id"] for r in d.get_rules(1)] == [rule_id]
+    stats = d.get_agent_stats(1)
+    assert [(s["name"], s["total_interactions"]) for s in stats] == [("claude", 2)]
+
+
+class _RecordingVectorStore:
+    """Minimal VectorStore stand-in that remembers each entry's metadata."""
+
+    def __init__(self):
+        self.meta: dict[tuple[str, str], dict] = {}
+        self.added: list[tuple[str, str]] = []
+
+    def add(self, collection, doc_id, text, metadata=None):
+        self.added.append((collection, doc_id))
+        self.meta[(collection, doc_id)] = dict(metadata or {})
+
+    def metadata_by_id(self, collection):
+        return {i: dict(m) for (c, i), m in self.meta.items() if c == collection}
+
+    def delete(self, collection, ids=None, where=None):
+        for i in [ids] if isinstance(ids, str) else (ids or []):
+            self.meta.pop((collection, i), None)
+
+
+def test_merge_accounts_reassigns_every_vector_collection(tmp_path):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "merge.db", vector_store=vs)
+    d.create_user("admin@example.com")
+    d.create_user("second@example.com")
+    note_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(2, "Keep diffs small", category="style")
+    episodic_id = d.episodic_add("s1", 2, "summary", "worked on the merge flow")
+    assert {m["user_id"] for m in vs.meta.values()} == {2}
+
+    d.merge_accounts(2, 1)
+
+    assert vs.meta[("notes", str(note_id))]["user_id"] == 1
+    assert vs.meta[("rules", str(rule_id))]["user_id"] == 1
+    assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
+
+
+def test_failed_merge_reindex_is_repaired_on_next_start(tmp_path, monkeypatch):
+    """If the post-merge reindex fails, the startup reconcile must fix every collection."""
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "merge.db", vector_store=vs)
+    d.create_user("admin@example.com")
+    d.create_user("second@example.com")
+    note_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(2, "Keep diffs small", category="style")
+    episodic_id = d.episodic_add("s1", 2, "summary", "worked on the merge flow")
+
+    def failing_reindex(user_id):
+        raise RuntimeError("vector store unavailable")
+
+    monkeypatch.setattr(d, "_reindex_user_vectors", failing_reindex)
+    d.merge_accounts(2, 1)
+    assert vs.meta[("episodic", episodic_id)]["user_id"] == 2  # still stale
+
+    Database(tmp_path / "merge.db", vector_store=vs)  # next start reconciles
+
+    assert vs.meta[("notes", str(note_id))]["user_id"] == 1
+    assert vs.meta[("rules", str(rule_id))]["user_id"] == 1
+    assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
+    assert vs.meta[("episodic", episodic_id)]["session_id"] == "s1"
+
+
+def test_startup_does_not_reindex_unchanged_episodic_entries(tmp_path):
+    """An unchanged episodic history must not be re-embedded on every start."""
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "e.db", vector_store=vs)
+    d.create_user("a@example.com")
+    for i in range(3):
+        d.episodic_add("s1", 1, "summary", f"entry {i}")
+
+    vs.added.clear()
+    Database(tmp_path / "e.db", vector_store=vs)
+
+    assert [a for a in vs.added if a[0] == "episodic"] == []
+
+
+def test_startup_indexes_only_missing_or_misowned_episodic_entries(tmp_path):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "e.db", vector_store=vs)
+    d.create_user("a@example.com")
+    d.create_user("b@example.com")
+    ok = d.episodic_add("s1", 1, "summary", "already indexed")
+    missing = d.episodic_add("s1", 1, "summary", "lost from the index")
+    misowned = d.episodic_add("s2", 2, "summary", "indexed under the wrong owner")
+    del vs.meta[("episodic", missing)]
+    vs.meta[("episodic", misowned)]["user_id"] = 1
+
+    vs.added.clear()
+    Database(tmp_path / "e.db", vector_store=vs)
+
+    episodic_added = {i for c, i in vs.added if c == "episodic"}
+    assert episodic_added == {missing, misowned}
+    assert ok not in episodic_added
+    assert vs.meta[("episodic", missing)] == {"session_id": "s1", "user_id": 1}
+    assert vs.meta[("episodic", misowned)] == {"session_id": "s2", "user_id": 2}
+
+
+def test_startup_reindexes_all_episodic_entries_when_index_is_unreadable(tmp_path, monkeypatch):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "e.db", vector_store=vs)
+    d.create_user("a@example.com")
+    entry = d.episodic_add("s1", 1, "summary", "entry")
+
+    def unreadable(collection):
+        raise RuntimeError("vector store unavailable")
+
+    monkeypatch.setattr(vs, "metadata_by_id", unreadable)
+    vs.added.clear()
+    Database(tmp_path / "e.db", vector_store=vs)
+
+    assert ("episodic", entry) in vs.added
+
+
+def test_merge_accounts_keeps_admin_role(tmp_path):
+    """Merging the only admin into a regular account must not leave zero admins."""
+    d = _two_users(tmp_path)
+    assert not d.get_user_by_id(2)["is_admin"]
+
+    d.merge_accounts(1, 2)
+
+    assert d.get_user_by_id(1) is None
+    assert d.get_user_by_id(2)["is_admin"]
+
+
+def test_merge_accounts_does_not_grant_admin_from_regular_source(tmp_path):
+    d = _two_users(tmp_path)
+    d.create_user("third@example.com")  # id 3
+    d.merge_accounts(3, 2)
+    assert not d.get_user_by_id(2)["is_admin"]

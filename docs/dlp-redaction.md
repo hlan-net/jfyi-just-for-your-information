@@ -28,11 +28,12 @@ Initial coverage targets the most common secret types found in developer workflo
 
 | Rule name | Pattern target |
 |-----------|---------------|
-| `aws_access_key` | `AKIA[0-9A-Z]{16}` |
-| `github_pat` | `ghp_[A-Za-z0-9]{36}` |
+| `aws_access_key` | `A[KS]IA[0-9A-Z]{16}` (long-lived and temporary STS keys) |
+| `github_pat` | `gh[pousr]_…` classic tokens and `github_pat_…` fine-grained tokens |
 | `anthropic_key` | `sk-ant-[A-Za-z0-9\-_]{20,}` |
-| `openai_key` | `sk-[A-Za-z0-9]{20,}` |
+| `openai_key` | `sk-[A-Za-z0-9]{20,}` and prefixed `sk-proj-…` / `sk-svcacct-…` / `sk-admin-…` keys |
 | `bearer_token` | `Bearer <token>` in Authorization headers |
+| `jwt` | Bare three-segment JSON Web Tokens (`eyJ….eyJ….…`) |
 | `private_key_pem` | `-----BEGIN ... PRIVATE KEY-----` blocks |
 | `email` | RFC-5322 email addresses |
 | `slack_token` | `xox[baprs]-[0-9A-Za-z\-]+` |

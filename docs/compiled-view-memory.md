@@ -54,6 +54,8 @@ Handles cost 10–20 tokens. The full artifact costs thousands.
 
 JFYI exposes a `run_local_script` tool that allows the agent to write a short Python or shell filter and execute it against a local artifact. The tool returns only stdout (capped at a configurable line limit, default 50 lines).
 
+The tool is on by default only in single-user mode (`JFYI_SINGLE_USER_MODE=true`) and off by default otherwise; `JFYI_ENABLE_LOCAL_SCRIPTS=true` or `=false` overrides the default in either mode. When it is off, `discover_tools` does not list it and calls to it are refused.
+
 ```python
 # Tool schema (simplified)
 {
