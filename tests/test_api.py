@@ -689,3 +689,23 @@ def test_negative_limits_do_not_lift_the_cap(client):
     assert client.get("/api/developer/vibe-matches?limit=-1").json() == []
     assert client.get("/api/developer/trend?days=-5").status_code == 200
     assert client.get("/api/developer/rule-accumulation?weeks=-5").status_code == 200
+
+
+def test_friction_events_read_runs_off_the_event_loop(client, monkeypatch):
+    """The SQLite read must run in a worker thread, not on the event loop."""
+    import asyncio
+
+    calls: list[bool] = []
+    original = Database.get_friction_events
+
+    def recording(self, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            calls.append(True)
+        except RuntimeError:
+            calls.append(False)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Database, "get_friction_events", recording)
+    assert client.get("/api/analytics/friction-events").status_code == 200
+    assert calls == [False]

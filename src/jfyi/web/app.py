@@ -947,8 +947,11 @@ def _register_analytics_api(app: FastAPI) -> None:
     async def get_friction_events(
         current_user: CurrentUser, db: DBDep, agent_id: int | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
-        return db.get_friction_events(
-            user_id=current_user["id"], agent_id=agent_id, limit=max(limit, 0)
+        return await asyncio.to_thread(
+            db.get_friction_events,
+            user_id=current_user["id"],
+            agent_id=agent_id,
+            limit=max(limit, 0),
         )
 
     @app.post("/api/interactions", status_code=201)
