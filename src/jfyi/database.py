@@ -102,7 +102,7 @@ class Database:
             if stale_ids:
                 self._vs.delete("journal", ids=stale_ids)
         except Exception:
-            pass
+            logger.warning("Could not prune stale journal vector entries", exc_info=True)
 
     @contextmanager
     def _conn(self):
@@ -1027,21 +1027,77 @@ class Database:
             conn.execute("DELETE FROM users WHERE id = ?", (source_user_id,))
 
         if self._vs:
-            with self._conn() as conn:
-                j_rows = conn.execute(
-                    "SELECT id, title, content_md, entry_type, project_id, entry_date, source "
-                    "FROM journal_entries WHERE user_id = ?",
-                    (target_user_id,),
-                ).fetchall()
-                for r in j_rows:
-                    row_dict = dict(r)
-                    row_dict["user_id"] = target_user_id
-                    self._vs.add(
-                        "journal",
-                        str(r["id"]),
-                        self._journal_text(r["title"], r["content_md"]),
-                        self._journal_vector_meta(row_dict),
-                    )
+            try:
+                self._reindex_user_vectors(target_user_id)
+            except Exception:
+                # The merge itself is committed; a stale index is repaired by
+                # the reconcile pass on the next start.
+                logger.exception("Vector reindex after account merge failed")
+
+    def _reindex_user_vectors(self, user_id: int) -> None:
+        """Re-upsert every vector entry owned by ``user_id``.
+
+        Vector metadata carries the owner's ``user_id`` and every query filters
+        on it, so rows that changed owner (account merge) are invisible to
+        semantic search until their metadata is rewritten.
+        """
+        with self._conn() as conn:
+            note_rows = conn.execute(
+                "SELECT id, text, category, agent_name FROM profile_notes WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            rule_rows = conn.execute(
+                "SELECT id, text, category, scope, project_id FROM profile_rules WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            episodic_rows = conn.execute(
+                "SELECT id, session_id, summary FROM episodic_memory WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            j_rows = conn.execute(
+                "SELECT id, title, content_md, entry_type, project_id, entry_date, source "
+                "FROM journal_entries WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        for r in note_rows:
+            self._vs.add(
+                "notes",
+                str(r["id"]),
+                r["text"] or "",
+                {
+                    "user_id": user_id,
+                    "category": r["category"] or "general",
+                    "agent_name": r["agent_name"] or "",
+                },
+            )
+        for r in rule_rows:
+            self._vs.add(
+                "rules",
+                str(r["id"]),
+                r["text"] or "",
+                {
+                    "user_id": user_id,
+                    "category": r["category"] or "general",
+                    "scope": r["scope"] or "global",
+                    "project_id": r["project_id"] or "",
+                },
+            )
+        for r in episodic_rows:
+            self._vs.add(
+                "episodic",
+                r["id"],
+                r["summary"] or "",
+                {"session_id": r["session_id"], "user_id": user_id},
+            )
+        for r in j_rows:
+            row_dict = dict(r)
+            row_dict["user_id"] = user_id
+            self._vs.add(
+                "journal",
+                str(r["id"]),
+                self._journal_text(r["title"], r["content_md"]),
+                self._journal_vector_meta(row_dict),
+            )
 
     def unlink_identity(self, user_id: int, provider: str) -> bool:
         with self._conn() as conn:

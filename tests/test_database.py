@@ -600,6 +600,37 @@ def test_merge_accounts_moves_data_and_removes_source(tmp_path):
     assert [(s["name"], s["total_interactions"]) for s in stats] == [("claude", 2)]
 
 
+class _RecordingVectorStore:
+    """Minimal VectorStore stand-in that remembers each entry's metadata."""
+
+    def __init__(self):
+        self.meta: dict[tuple[str, str], dict] = {}
+
+    def add(self, collection, doc_id, text, metadata=None):
+        self.meta[(collection, doc_id)] = dict(metadata or {})
+
+    def delete(self, collection, ids=None, where=None):
+        for i in [ids] if isinstance(ids, str) else (ids or []):
+            self.meta.pop((collection, i), None)
+
+
+def test_merge_accounts_reassigns_every_vector_collection(tmp_path):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "merge.db", vector_store=vs)
+    d.create_user("admin@example.com")
+    d.create_user("second@example.com")
+    note_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(2, "Keep diffs small", category="style")
+    episodic_id = d.episodic_add("s1", 2, "summary", "worked on the merge flow")
+    assert {m["user_id"] for m in vs.meta.values()} == {2}
+
+    d.merge_accounts(2, 1)
+
+    assert vs.meta[("notes", str(note_id))]["user_id"] == 1
+    assert vs.meta[("rules", str(rule_id))]["user_id"] == 1
+    assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
+
+
 def test_merge_accounts_keeps_admin_role(tmp_path):
     """Merging the only admin into a regular account must not leave zero admins."""
     d = _two_users(tmp_path)
