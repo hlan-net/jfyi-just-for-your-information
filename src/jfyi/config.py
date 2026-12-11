@@ -89,8 +89,10 @@ class Settings(BaseSettings):
     inference_model: str = "claude-haiku-4-5-20251001"
 
     # run_local_script executes agent-supplied Python as the server's own OS user.
-    # Set to false to switch the tool off, e.g. on a shared multi-user instance.
-    enable_local_scripts: bool = True
+    # Unset (None) follows the mode: on in single-user mode, off otherwise. An
+    # explicit true / false wins in either mode. Read local_scripts_enabled, not
+    # this field.
+    enable_local_scripts: bool | None = None
 
     # DLP / PII redaction
     dlp_enabled: bool = True  # Set to false in local dev to bypass redaction
@@ -111,6 +113,13 @@ class Settings(BaseSettings):
     itr_token_budget: int = 2000  # max combined token cost for retrieved tools
     itr_k_tools: int = 3  # candidate tools to fetch from vector index
     itr_k_rules: int = 5  # candidate rules to fetch from vector index (reserved for Phase 4)
+
+    @property
+    def local_scripts_enabled(self) -> bool:
+        """Effective run_local_script switch: explicit setting, else the mode default."""
+        if self.enable_local_scripts is not None:
+            return self.enable_local_scripts
+        return self.single_user_mode
 
 
 settings = Settings()

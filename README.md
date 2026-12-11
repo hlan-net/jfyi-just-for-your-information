@@ -152,6 +152,8 @@ Generate a token from the **Settings** page in the web dashboard.
 
 The named volume `jfyi-data` persists the developer constitution across sessions.
 
+`run_local_script` is on by default only in single-user mode; to use it here, add `"-e", "JFYI_ENABLE_LOCAL_SCRIPTS=true"` (or `JFYI_SINGLE_USER_MODE=true`) before the image name.
+
 **Claude Code Plugin:**
 
 Install directly in Claude Code to automatically inject your developer constitution at session start and connect MCP tools:

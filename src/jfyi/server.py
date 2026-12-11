@@ -389,6 +389,24 @@ _TOOL_CATALOGUE: dict[str, dict[str, Any]] = {
     },
 }
 
+
+def _tool_enabled(name: str) -> bool:
+    """Whether a catalogue tool is switched on in the current settings.
+
+    Reads ``config.settings`` at call time so a replaced settings object is honoured.
+    """
+    if name == "run_local_script":
+        from . import config
+
+        return config.settings.local_scripts_enabled
+    return True
+
+
+def _visible_catalogue() -> dict[str, dict[str, Any]]:
+    """The catalogue minus tools switched off on this server."""
+    return {n: info for n, info in _TOOL_CATALOGUE.items() if _tool_enabled(n)}
+
+
 _DISCOVER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -657,9 +675,10 @@ async def dispatch_tool(
 
         if tool_name:
             # Return full schema for a specific tool
-            info = _TOOL_CATALOGUE.get(tool_name)
+            visible = _visible_catalogue()
+            info = visible.get(tool_name)
             if not info:
-                names = ", ".join(_TOOL_CATALOGUE)
+                names = ", ".join(visible)
                 return [
                     TextContent(type="text", text=f"Unknown tool '{tool_name}'. Available: {names}")
                 ]
@@ -671,21 +690,23 @@ async def dispatch_tool(
             ]
             return [TextContent(type="text", text="\n".join(lines))]
 
-        # Return compact catalogue, optionally filtered by semantic query
+        # Return compact catalogue, optionally filtered by semantic query.
+        # Tools switched off on this server are left out of the listing.
+        visible = _visible_catalogue()
         if retriever and query:
             # Run CPU-bound embedding + retrieval off the event loop
             relevant = await asyncio.to_thread(retriever.retrieve, query)
-            always_on = [n for n, i in _TOOL_CATALOGUE.items() if i["always_on"]]
+            always_on = [n for n, i in visible.items() if i["always_on"]]
             # Preserve relevance ranking: retrieved first, then always-on
             seen: set[str] = set()
             ordered: list[str] = []
             for n in relevant + always_on:
-                if n in _TOOL_CATALOGUE and n not in seen:
+                if n in visible and n not in seen:
                     ordered.append(n)
                     seen.add(n)
-            catalogue_items = [(n, _TOOL_CATALOGUE[n]) for n in ordered]
+            catalogue_items = [(n, visible[n]) for n in ordered]
         else:
-            catalogue_items = list(_TOOL_CATALOGUE.items())
+            catalogue_items = list(visible.items())
 
         lines = [
             "JFYI capabilities — call discover_tools(tool_name='X') for full schema, "
@@ -929,15 +950,14 @@ async def dispatch_tool(
         import signal
         import tempfile
 
-        from .config import settings as _settings
-
-        if not _settings.enable_local_scripts:
+        if not _tool_enabled("run_local_script"):
             return [
                 TextContent(
                     type="text",
                     text=(
-                        "run_local_script is disabled on this server "
-                        "(JFYI_ENABLE_LOCAL_SCRIPTS=false)."
+                        "run_local_script is disabled on this server. It is off by default "
+                        "unless JFYI_SINGLE_USER_MODE=true; set JFYI_ENABLE_LOCAL_SCRIPTS=true "
+                        "to turn it on."
                     ),
                 )
             ]
@@ -1021,7 +1041,7 @@ def build_mcp_server(
                 description=info["description"],
                 inputSchema=info["inputSchema"],
             )
-            for tname, info in _TOOL_CATALOGUE.items()
+            for tname, info in _visible_catalogue().items()
             if info["always_on"]
         ]
         return types.ListToolsResult(
