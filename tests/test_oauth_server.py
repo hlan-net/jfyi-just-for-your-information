@@ -1,0 +1,145 @@
+"""Tests for the built-in OAuth authorization server used by MCP clients."""
+
+import base64
+import hashlib
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+
+import jfyi.web.app as web_app
+from jfyi.analytics import AnalyticsEngine
+from jfyi.auth import create_session_cookie, verify_mcp_jwt
+from jfyi.config import settings
+from jfyi.database import Database
+from jfyi.web.app import create_app
+
+REDIRECT = "http://localhost:9999/callback"
+VERIFIER = "a-sufficiently-long-pkce-code-verifier-0123456789abcdef"
+
+
+def _s256(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "single_user_mode", False)
+    monkeypatch.setattr(settings, "base_url", None)
+    db = Database(tmp_path / "test.db")
+    db.create_user("test@example.com")
+    c = TestClient(create_app(db, AnalyticsEngine(db)), follow_redirects=False)
+    c.cookies.set("jfyi_session", create_session_cookie(1))
+    return c
+
+
+def _authorize(client, **extra) -> str:
+    params = {"client_id": "cli", "redirect_uri": REDIRECT, "state": "xyz", **extra}
+    resp = client.get("/mcp/oauth/authorize", params=params)
+    assert resp.status_code == 307, resp.text
+    location = urlparse(resp.headers["location"])
+    query = parse_qs(location.query)
+    assert query["state"] == ["xyz"]
+    return query["code"][0]
+
+
+def _token(client, code: str, **extra):
+    data = {"grant_type": "authorization_code", "code": code, "client_id": "cli", **extra}
+    return client.post("/mcp/oauth/token", data=data)
+
+
+def test_discovery_advertises_pkce(client):
+    meta = client.get("/.well-known/oauth-authorization-server").json()
+    assert "S256" in meta["code_challenge_methods_supported"]
+
+
+def test_pkce_flow_issues_token_with_real_lifetime(client):
+    code = _authorize(client, code_challenge=_s256(VERIFIER), code_challenge_method="S256")
+    resp = _token(client, code, code_verifier=VERIFIER)
+    assert resp.status_code == 200
+    body = resp.json()
+    payload = verify_mcp_jwt(body["access_token"])
+    assert payload is not None and payload["sub"] == "1"
+    # expires_in must describe the token actually issued, not an aspirational value.
+    assert body["expires_in"] == payload["exp"] - payload["iat"] == 365 * 86400
+
+
+def test_token_rejects_missing_or_wrong_verifier(client):
+    challenge = _s256(VERIFIER)
+    code = _authorize(client, code_challenge=challenge, code_challenge_method="S256")
+    assert _token(client, code).status_code == 400
+
+    code = _authorize(client, code_challenge=challenge, code_challenge_method="S256")
+    resp = _token(client, code, code_verifier="not-the-verifier")
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_grant"
+
+
+def test_plain_challenge_and_no_challenge(client):
+    code = _authorize(client, code_challenge=VERIFIER)
+    assert _token(client, code, code_verifier=VERIFIER).status_code == 200
+
+    code = _authorize(client)
+    assert _token(client, code).status_code == 200
+
+
+def test_unknown_challenge_method_rejected(client):
+    resp = client.get(
+        "/mcp/oauth/authorize",
+        params={
+            "client_id": "cli",
+            "redirect_uri": REDIRECT,
+            "state": "xyz",
+            "code_challenge": "abc",
+            "code_challenge_method": "S512",
+        },
+    )
+    assert resp.status_code == 400
+
+
+def test_code_is_single_use(client):
+    code = _authorize(client)
+    assert _token(client, code).status_code == 200
+    assert _token(client, code).status_code == 400
+
+
+def test_code_expires(client, monkeypatch):
+    code = _authorize(client)
+    real = web_app.OAUTH_CODE_TTL_SECONDS
+    import time
+
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + real + 1)
+    resp = _token(client, code)
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_grant"
+
+
+def test_wrong_client_id_rejected(client):
+    code = _authorize(client)
+    resp = client.post(
+        "/mcp/oauth/token",
+        data={"grant_type": "authorization_code", "code": code, "client_id": "other"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_client"
+
+
+def test_non_loopback_redirect_rejected(client):
+    resp = client.get(
+        "/mcp/oauth/authorize",
+        params={"client_id": "cli", "redirect_uri": "https://evil.example/cb", "state": "s"},
+    )
+    assert resp.status_code == 400
+
+
+def test_unauthenticated_authorize_redirects_to_login(client):
+    client.cookies.clear()
+    resp = client.get(
+        "/mcp/oauth/authorize",
+        params={"client_id": "cli", "redirect_uri": REDIRECT, "state": "s"},
+    )
+    assert resp.status_code == 307
+    assert resp.headers["location"] == "/"
+    assert "oauth_next" in resp.headers.get("set-cookie", "")

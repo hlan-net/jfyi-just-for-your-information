@@ -1396,8 +1396,42 @@ def _register_export_api(app: FastAPI) -> None:
         return _json_response(bundle, "backup")
 
 
+# Authorization codes are single-use and short-lived (RFC 6749 §4.1.2 recommends ≤10 min).
+OAUTH_CODE_TTL_SECONDS = 600
+# What POST /mcp/oauth/token reports as expires_in — must match the issued JWT's lifetime.
+MCP_TOKEN_TTL_DAYS = 365
+
+
+def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
+    """Check the RFC 7636 code_verifier against the challenge stored with the code.
+
+    A code issued without a challenge has nothing to verify. Once a challenge was
+    sent, the verifier is mandatory — otherwise an intercepted code could be
+    redeemed by anyone, since MCP clients are public (no client secret).
+    """
+    import base64
+    import hashlib
+    import hmac
+
+    challenge = code_data.get("code_challenge")
+    if not challenge:
+        return True
+    if not isinstance(code_verifier, str) or not code_verifier:
+        return False
+    method = code_data.get("code_challenge_method") or "plain"
+    if method == "S256":
+        digest = hashlib.sha256(code_verifier.encode("utf-8")).digest()
+        expected = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    elif method == "plain":
+        expected = code_verifier
+    else:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), str(challenge).encode("utf-8"))
+
+
 def _register_oauth_server_api(app: FastAPI) -> None:
     import secrets
+    import time
     from urllib.parse import urlencode, urlparse
 
     _ALLOWED_REDIRECT_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -1417,6 +1451,7 @@ def _register_oauth_server_api(app: FastAPI) -> None:
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "response_types_supported": ["code"],
             "token_endpoint_auth_methods_supported": ["none"],
+            "code_challenge_methods_supported": ["S256", "plain"],
         }
 
     # For MCP dynamic registration
@@ -1471,9 +1506,24 @@ def _register_oauth_server_api(app: FastAPI) -> None:
                 },
             )
 
+        if code_challenge and (code_challenge_method or "plain") not in ("S256", "plain"):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "invalid_request",
+                    "error_description": "code_challenge_method must be S256 or plain",
+                },
+            )
+
+        # Drop expired codes so abandoned flows cannot grow the store without bound.
+        now = time.monotonic()
+        for stale in [c for c, d in auth_codes.items() if d["expires_at"] <= now]:
+            auth_codes.pop(stale, None)
+
         # Generate authorization code
         code = secrets.token_urlsafe(32)
         auth_codes[code] = {
+            "expires_at": now + OAUTH_CODE_TTL_SECONDS,
             "user_id": user_id,
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -1494,23 +1544,35 @@ def _register_oauth_server_api(app: FastAPI) -> None:
         if grant_type == "authorization_code":
             code = form_data.get("code")
             client_id = form_data.get("client_id")
-            # redirect_uri = form_data.get("redirect_uri")
 
-            if not code or code not in auth_codes:
+            if not isinstance(code, str) or code not in auth_codes:
                 return JSONResponse(status_code=400, content={"error": "invalid_grant"})
 
+            # Single use: the code is consumed even when a later check fails.
             code_data = auth_codes.pop(code)
+
+            if code_data["expires_at"] <= time.monotonic():
+                return JSONResponse(status_code=400, content={"error": "invalid_grant"})
 
             if code_data["client_id"] != client_id:
                 return JSONResponse(status_code=400, content={"error": "invalid_client"})
 
+            if not _pkce_verified(code_data, form_data.get("code_verifier")):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "invalid_grant",
+                        "error_description": "PKCE verification failed",
+                    },
+                )
+
             # Create a long-lived JWT for the MCP Server
-            access_token = create_mcp_jwt(code_data["user_id"])
+            access_token = create_mcp_jwt(code_data["user_id"], MCP_TOKEN_TTL_DAYS)
 
             return {
                 "access_token": access_token,
                 "token_type": "Bearer",
-                "expires_in": 315360000,  # 10 years for MCP tokens
+                "expires_in": MCP_TOKEN_TTL_DAYS * 86400,
             }
         else:
             return JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})
