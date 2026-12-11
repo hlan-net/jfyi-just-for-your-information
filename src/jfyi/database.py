@@ -103,7 +103,7 @@ class Database:
                 self._journal_text(r["title"], r["content_md"]),
                 self._journal_vector_meta(dict(r)),
             )
-        self._reconcile_episodic_vectors(episodic_rows)
+        self._reconcile_episodic_vectors([dict(r) for r in episodic_rows])
         try:
             live_journal_ids = {str(r["id"]) for r in journal_rows}
             stored = self._vs._col("journal").get(include=[])
@@ -113,7 +113,7 @@ class Database:
         except Exception:
             logger.warning("Could not prune stale journal vector entries", exc_info=True)
 
-    def _reconcile_episodic_vectors(self, episodic_rows: list[sqlite3.Row]) -> None:
+    def _reconcile_episodic_vectors(self, episodic_rows: list[dict[str, Any]]) -> None:
         """Re-index the episodic rows whose vector entry is missing or has the wrong owner."""
         try:
             indexed = self._vs.metadata_by_id("episodic")
