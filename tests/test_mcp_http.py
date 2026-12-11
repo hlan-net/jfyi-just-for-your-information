@@ -9,10 +9,12 @@ transport rather than against mocks. They are the safety net for the MCP SDK
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 
@@ -253,3 +255,126 @@ async def test_each_request_gets_a_fresh_server(client):
     assert first.status_code == second.status_code == 200
     assert "mcp-session-id" not in first.headers
     assert _sse_messages(second.text)[-1]["id"] == 2
+
+
+# ── Legacy SSE transport (GET /mcp/sse + POST /mcp/messages/) ──────────────────
+
+
+@contextlib.asynccontextmanager
+async def _open_sse(app, headers: dict[str, str]):
+    """Open ``GET /mcp/sse`` as a live ASGI stream; yield its message endpoint and events.
+
+    ``httpx.ASGITransport`` buffers whole responses, so the never-ending SSE
+    stream is driven at the ASGI level instead.
+    """
+    disconnect = anyio.Event()
+    events: list[tuple[str, str]] = []
+    endpoint_seen = anyio.Event()
+    buffer = ""
+
+    async def receive():
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        nonlocal buffer
+        if message["type"] != "http.response.body":
+            return
+        buffer += message.get("body", b"").decode()
+        while "\r\n\r\n" in buffer or "\n\n" in buffer:
+            sep = "\r\n\r\n" if "\r\n\r\n" in buffer else "\n\n"
+            block, buffer = buffer.split(sep, 1)
+            fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+            if "event" in fields:
+                events.append((fields["event"], fields.get("data", "")))
+                if fields["event"] == "endpoint":
+                    endpoint_seen.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/mcp/sse",
+        "raw_path": b"/mcp/sse",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+        + [(b"host", b"jfyi.test"), (b"accept", b"text/event-stream")],
+        "client": ("127.0.0.1", 1),
+        "server": ("jfyi.test", 80),
+    }
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(app, scope, receive, send)
+        with anyio.fail_after(5):
+            await endpoint_seen.wait()
+        endpoint = next(data for event, data in events if event == "endpoint")
+        yield endpoint, events
+        disconnect.set()
+        tg.cancel_scope.cancel()
+
+
+async def _post_message(client, endpoint: str, body, *, token: str | None) -> httpx.Response:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return await client.post(endpoint, json=body, headers=headers)
+
+
+async def _wait_for_reply(events, id_: int) -> dict[str, Any]:
+    with anyio.fail_after(5):
+        while True:
+            for event, data in events:
+                if event == "message" and json.loads(data).get("id") == id_:
+                    return json.loads(data)
+            await anyio.sleep(0.01)
+
+
+async def test_sse_message_is_accepted_from_the_session_owner(app, client):
+    token = create_mcp_jwt(1)
+    async with _open_sse(app, {"Authorization": f"Bearer {token}"}) as (endpoint, events):
+        resp = await _post_message(
+            client, endpoint, _rpc("initialize", _initialize_params()), token=token
+        )
+        assert resp.status_code == 202, resp.text
+        reply = await _wait_for_reply(events, 1)
+        assert reply["result"]["serverInfo"]["name"] == "jfyi"
+
+
+async def test_sse_message_without_token_is_401(app, client):
+    token = create_mcp_jwt(1)
+    async with _open_sse(app, {"Authorization": f"Bearer {token}"}) as (endpoint, _events):
+        resp = await _post_message(client, endpoint, _rpc("tools/list"), token=None)
+        assert resp.status_code == 401
+        assert "resource_metadata=" in resp.headers["www-authenticate"]
+
+
+async def test_sse_message_after_account_deletion_is_401(app, client, db):
+    """An open SSE session stops accepting messages once its account is deleted."""
+    token = create_mcp_jwt(2)
+    async with _open_sse(app, {"Authorization": f"Bearer {token}"}) as (endpoint, _events):
+        assert db.delete_user(2)
+        resp = await _post_message(client, endpoint, _rpc("tools/list"), token=token)
+        assert resp.status_code == 401
+
+
+async def test_sse_session_rejects_another_users_token(app, client):
+    async with _open_sse(app, {"Authorization": f"Bearer {create_mcp_jwt(1)}"}) as (
+        endpoint,
+        _events,
+    ):
+        resp = await _post_message(client, endpoint, _rpc("tools/list"), token=create_mcp_jwt(2))
+        assert resp.status_code == 404
+
+
+async def test_sse_message_in_single_user_mode_needs_no_token(app, client, db, monkeypatch):
+    db.create_user("local@jfyi.internal")
+    monkeypatch.setattr(settings, "single_user_mode", True)
+    async with _open_sse(app, {}) as (endpoint, events):
+        resp = await _post_message(
+            client, endpoint, _rpc("initialize", _initialize_params()), token=None
+        )
+        assert resp.status_code == 202, resp.text
+        reply = await _wait_for_reply(events, 1)
+        assert reply["result"]["serverInfo"]["name"] == "jfyi"

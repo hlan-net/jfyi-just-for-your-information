@@ -102,6 +102,21 @@ def _init_options(mcp_server):
     )
 
 
+def _session_principal(user_id: int):
+    """The SDK principal that binds a legacy SSE session to a JFYI user.
+
+    ``SseServerTransport`` records ``scope["user"]`` when a session opens and
+    answers 404 to any message whose ``scope["user"]`` differs, so setting the
+    same principal on both requests ties the session to the user who opened it.
+    """
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.auth.provider import AccessToken
+
+    return AuthenticatedUser(
+        AccessToken(token="", client_id=f"jfyi-user:{user_id}", scopes=[], subject=str(user_id))
+    )
+
+
 def _build_sse_handler(db, analytics, sse_transport, build_mcp_server, settings, retriever=None):
     """Legacy MCP SSE transport (GET to open long-poll; POST /mcp/messages/ for JSON-RPC)."""
     from starlette.requests import Request
@@ -115,6 +130,7 @@ def _build_sse_handler(db, analytics, sse_transport, build_mcp_server, settings,
 
         class SseResponse:
             async def __call__(self, scope, receive, send):
+                scope = {**scope, "user": _session_principal(user_id)}
                 async with sse_transport.connect_sse(scope, receive, send) as (
                     read_stream,
                     write_stream,
@@ -124,6 +140,27 @@ def _build_sse_handler(db, analytics, sse_transport, build_mcp_server, settings,
         return SseResponse()
 
     return handle_sse
+
+
+def _build_message_handler(db, sse_transport, settings):
+    """Authenticate every JSON-RPC message posted to a legacy SSE session.
+
+    The SDK's SSE client posts messages with the same headers (and token) it
+    opened the stream with, so each message is authenticated like any other
+    MCP request: a deleted account's session stops accepting messages, and a
+    session only accepts messages from the user who opened it.
+    """
+    from starlette.requests import Request
+
+    async def handle_message(scope, receive, send):
+        request = Request(scope, receive)
+        user_id = await _authenticate(request, db, settings)
+        if not user_id:
+            return await _unauthorized(request)(scope, receive, send)
+        scope = {**scope, "user": _session_principal(user_id)}
+        await sse_transport.handle_post_message(scope, receive, send)
+
+    return handle_message
 
 
 def _build_streamable_handler(db, analytics, build_mcp_server, settings, retriever=None):
@@ -167,7 +204,8 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
     """Attach both MCP transports to the dashboard app.
 
     - ``GET /mcp/sse`` opens a legacy SSE long-poll stream; its JSON-RPC
-      messages arrive on ``POST /mcp/messages/``.
+      messages arrive on ``POST /mcp/messages/``, each authenticated and
+      bound to the user who opened the stream.
     - ``POST /mcp`` (canonical) and ``POST /mcp/sse`` are MCP Streamable HTTP,
       stateless per request — the transport Claude Code, Gemini, Cursor and
       opencode use. A fresh MCP server bound to the authenticated user is built
@@ -191,6 +229,7 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
         settings,
         retriever=retriever,
     )
+    handle_message = _build_message_handler(db, sse_transport, settings)
     handle_streamable = _build_streamable_handler(
         db,
         analytics,
@@ -202,7 +241,7 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
     web_app.add_route("/mcp/sse", handle_sse, methods=["GET", "HEAD", "OPTIONS"])
     web_app.add_route("/mcp", handle_streamable, methods=["POST", "DELETE"])
     web_app.add_route("/mcp/sse", handle_streamable, methods=["POST", "DELETE"])
-    web_app.mount("/mcp/messages/", app=sse_transport.handle_post_message)
+    web_app.mount("/mcp/messages/", app=handle_message)
     return web_app
 
 
