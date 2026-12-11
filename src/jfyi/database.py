@@ -1014,6 +1014,15 @@ class Database:
                         (target_user_id, source_user_id),
                     )
 
+            # The merged account keeps the stronger role. Otherwise merging the
+            # only admin into a regular account leaves the instance with no
+            # admin at all — and no way to grant one from the dashboard.
+            source = conn.execute(
+                "SELECT is_admin FROM users WHERE id = ?", (source_user_id,)
+            ).fetchone()
+            if source and source["is_admin"]:
+                conn.execute("UPDATE users SET is_admin = 1 WHERE id = ?", (target_user_id,))
+
             # Finally delete the source user
             conn.execute("DELETE FROM users WHERE id = ?", (source_user_id,))
 

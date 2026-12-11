@@ -567,3 +567,52 @@ def test_get_rule_effectiveness_defaults_to_one_for_unserved(db):
     assert len(effectiveness) == 1
     assert effectiveness[0]["effectiveness_factor"] == pytest.approx(1.0)
     assert effectiveness[0]["served_sessions"] == 0
+
+
+# ── Account merge ──────────────────────────────────────────────────────────────
+
+
+def _two_users(tmp_path) -> Database:
+    d = Database(tmp_path / "merge.db")
+    d.create_user("admin@example.com")  # id 1 — first user is admin
+    d.create_user("second@example.com")  # id 2 — regular user
+    return d
+
+
+def test_merge_accounts_moves_data_and_removes_source(tmp_path):
+    d = _two_users(tmp_path)
+    d.link_identity(2, "github", "gh-2")
+    note_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(2, "Keep diffs small", category="style")
+    # Same agent name on both sides: interactions must fold into one agent.
+    a1 = d.get_or_create_agent(1, "claude")
+    a2 = d.get_or_create_agent(2, "claude")
+    d.record_interaction(1, a1, "s1", "p", "r")
+    d.record_interaction(2, a2, "s2", "p", "r")
+
+    d.merge_accounts(2, 1)
+
+    assert d.get_user_by_id(2) is None
+    assert d.get_user_by_identity("github", "gh-2")["id"] == 1
+    assert [n["id"] for n in d.get_notes(1)] == [note_id]
+    assert [r["id"] for r in d.get_rules(1)] == [rule_id]
+    stats = d.get_agent_stats(1)
+    assert [(s["name"], s["total_interactions"]) for s in stats] == [("claude", 2)]
+
+
+def test_merge_accounts_keeps_admin_role(tmp_path):
+    """Merging the only admin into a regular account must not leave zero admins."""
+    d = _two_users(tmp_path)
+    assert not d.get_user_by_id(2)["is_admin"]
+
+    d.merge_accounts(1, 2)
+
+    assert d.get_user_by_id(1) is None
+    assert d.get_user_by_id(2)["is_admin"]
+
+
+def test_merge_accounts_does_not_grant_admin_from_regular_source(tmp_path):
+    d = _two_users(tmp_path)
+    d.create_user("third@example.com")  # id 3
+    d.merge_accounts(3, 2)
+    assert not d.get_user_by_id(2)["is_admin"]
