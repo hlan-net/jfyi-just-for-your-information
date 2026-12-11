@@ -61,9 +61,11 @@ def test_pkce_flow_issues_token_with_real_lifetime(client):
     assert resp.status_code == 200
     body = resp.json()
     payload = verify_mcp_jwt(body["access_token"])
-    assert payload is not None and payload["sub"] == "1"
+    assert payload is not None
+    assert payload["sub"] == "1"
     # expires_in must describe the token actually issued, not an aspirational value.
-    assert body["expires_in"] == payload["exp"] - payload["iat"] == 365 * 86400
+    assert payload["exp"] - payload["iat"] == 365 * 86400
+    assert body["expires_in"] == payload["exp"] - payload["iat"]
 
 
 def test_mcp_jwt_lifetime_is_exact_across_a_second_boundary(monkeypatch):
