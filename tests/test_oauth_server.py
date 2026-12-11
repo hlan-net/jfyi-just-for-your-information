@@ -4,6 +4,7 @@ import base64
 import hashlib
 from urllib.parse import parse_qs, urlparse
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -63,6 +64,17 @@ def test_pkce_flow_issues_token_with_real_lifetime(client):
     assert payload is not None and payload["sub"] == "1"
     # expires_in must describe the token actually issued, not an aspirational value.
     assert body["expires_in"] == payload["exp"] - payload["iat"] == 365 * 86400
+
+
+def test_mcp_jwt_lifetime_is_exact_across_a_second_boundary(monkeypatch):
+    """exp and iat must come from one clock read, or exp - iat can be a second short."""
+    import jfyi.auth
+
+    clock = iter([999.9999, 1000.0001])
+    monkeypatch.setattr(jfyi.auth.time, "time", lambda: next(clock, 1000.0001))
+    token = jfyi.auth.create_mcp_jwt(1, expires_in_days=1)
+    payload = jwt.decode(token, options={"verify_signature": False})
+    assert payload["exp"] - payload["iat"] == 86400
 
 
 def test_token_rejects_missing_or_wrong_verifier(client):

@@ -75,10 +75,13 @@ def get_oauth_client(name: str):
 
 def create_mcp_jwt(user_id: int, expires_in_days: int = 365) -> str:
     """Create a long-lived JWT for MCP client authentication."""
+    # One clock read for both claims, so exp - iat is exactly the lifetime even
+    # when the call straddles a second boundary.
+    now = int(time.time())
     payload = {
         "sub": str(user_id),
-        "exp": int(time.time()) + (expires_in_days * 86400),
-        "iat": int(time.time()),
+        "exp": now + (expires_in_days * 86400),
+        "iat": now,
         "iss": "jfyi",
         "type": "mcp",
     }
