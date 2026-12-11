@@ -1514,7 +1514,14 @@ def _register_oauth_server_api(app: FastAPI) -> None:
         if not user_id:
             auth_url = str(request.url)
             response = RedirectResponse(url="/")
-            response.set_cookie("oauth_next", auth_url, max_age=300, httponly=True, samesite="lax")
+            response.set_cookie(
+                "oauth_next",
+                auth_url,
+                httponly=True,
+                secure=True,  # same policy as jfyi_session, which this flow resumes into
+                max_age=300,
+                samesite="lax",
+            )
             return response
 
         # Validate redirect_uri: only localhost/loopback allowed (MCP CLI OAuth).

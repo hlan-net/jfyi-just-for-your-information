@@ -154,4 +154,7 @@ def test_unauthenticated_authorize_redirects_to_login(client):
     )
     assert resp.status_code == 307
     assert resp.headers["location"] == "/"
-    assert "oauth_next" in resp.headers.get("set-cookie", "")
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert "oauth_next" in set_cookie
+    assert "secure" in set_cookie.lower()
+    assert "httponly" in set_cookie.lower()
