@@ -414,6 +414,24 @@ def _register_system_api(app: FastAPI) -> None:
         return {"status": "success", "id": idp_id}
 
 
+OAUTH_AUTHORIZE_PATH = "/mcp/oauth/authorize"
+
+
+def _oauth_resume_path(next_url: str) -> str | None:
+    """Where to send the browser after login to resume an MCP OAuth flow.
+
+    ``oauth_next`` is a plain cookie, so its value cannot be trusted as a
+    redirect target. Only the authorize endpoint is ever stored in it; return
+    that as a same-origin relative path and ignore anything else.
+    """
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(next_url)
+    if parts.path != OAUTH_AUTHORIZE_PATH:
+        return None
+    return f"{OAUTH_AUTHORIZE_PATH}?{parts.query}" if parts.query else OAUTH_AUTHORIZE_PATH
+
+
 def _register_auth_api(app: FastAPI) -> None:
     @app.get("/auth/login/{provider}", responses={404: {"description": "Provider not found"}})
     async def login(request: Request, provider: str, db: DBDep, merge: bool = False):
@@ -539,7 +557,9 @@ def _register_auth_api(app: FastAPI) -> None:
         response.delete_cookie("jfyi_merge_intent")
         next_url = request.cookies.get("oauth_next")
         if next_url:
-            response.headers["Location"] = next_url
+            resume = _oauth_resume_path(next_url)
+            if resume:
+                response.headers["Location"] = resume
             response.delete_cookie("oauth_next")
         return response
 
@@ -1474,7 +1494,7 @@ def _register_oauth_server_api(app: FastAPI) -> None:
         if not user_id:
             auth_url = str(request.url)
             response = RedirectResponse(url="/")
-            response.set_cookie("oauth_next", auth_url, max_age=300)
+            response.set_cookie("oauth_next", auth_url, max_age=300, httponly=True, samesite="lax")
             return response
 
         # Validate redirect_uri: only localhost/loopback allowed (MCP CLI OAuth).

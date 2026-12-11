@@ -93,3 +93,28 @@ def test_merge_intent_for_another_user_does_not_merge(client, db):
     _callback(client, sub="sub-other", email="other@example.com")
     assert db.get_user_by_id(other) is not None
     assert db.get_user_by_identity("google", "sub-other")["id"] == other
+
+
+def test_login_resumes_pending_mcp_oauth_flow(client):
+    pending = "http://testserver/mcp/oauth/authorize?client_id=cli&state=s"
+    client.cookies.set("oauth_next", pending)
+    resp = _callback(client)
+    assert resp.headers["location"] == "/mcp/oauth/authorize?client_id=cli&state=s"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://evil.example/phish",
+        "//evil.example/mcp/oauth/authorize",
+        "https://evil.example/somewhere?next=/mcp/oauth/authorize",
+        "/api/admin/users",
+    ],
+)
+def test_oauth_next_cookie_cannot_redirect_elsewhere(client, target):
+    """oauth_next is an unsigned cookie; it must never become an open redirect."""
+    client.cookies.set("oauth_next", target)
+    resp = _callback(client)
+    location = resp.headers["location"]
+    assert location == "/" or location.startswith("/mcp/oauth/authorize")
+    assert "evil.example" not in location
