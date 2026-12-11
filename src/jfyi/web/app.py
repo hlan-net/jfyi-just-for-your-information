@@ -842,6 +842,7 @@ def _register_synthesis_api(app: FastAPI) -> None:
         "/api/profile/notes/synthesize",
         responses={
             400: {"description": "No config or insufficient notes"},
+            422: {"description": "priorities keys are not note ids"},
             502: {"description": "LLM synthesis failed"},
         },
     )
