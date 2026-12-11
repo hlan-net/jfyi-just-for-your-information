@@ -571,6 +571,32 @@ class Database:
                 PRAGMA user_version = 16;
             """)
 
+    # v16 -> v17 rebuild of inference_log, executed in order inside a single
+    # transaction by _migrate_17_onwards.
+    _V17_REBUILD: tuple[str, ...] = (
+        """
+        CREATE TABLE inference_log_v17 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            friction_event_id INTEGER NOT NULL
+                REFERENCES friction_events(id) ON DELETE CASCADE,
+            note_id INTEGER
+                REFERENCES profile_notes(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(friction_event_id)
+        )
+        """,
+        """
+        INSERT INTO inference_log_v17
+            (id, user_id, friction_event_id, note_id, created_at)
+            SELECT id, user_id, friction_event_id, note_id, created_at
+            FROM inference_log
+        """,
+        "DROP TABLE inference_log",
+        "ALTER TABLE inference_log_v17 RENAME TO inference_log",
+        "CREATE INDEX IF NOT EXISTS idx_inference_log_user ON inference_log(user_id)",
+    )
+
     def _migrate_17_onwards(self, conn: sqlite3.Connection, version: int) -> None:
         if version < 17:
             # inference_log.note_id was NOT NULL … ON DELETE CASCADE, so deleting
@@ -578,31 +604,21 @@ class Database:
             # had been processed — and the engine inferred the same note again
             # on the next tick. It also left no way to record "processed, but
             # produced no note". Rebuild with a nullable, SET NULL reference.
-            conn.executescript("""
-                CREATE TABLE inference_log_v17 (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    friction_event_id INTEGER NOT NULL
-                        REFERENCES friction_events(id) ON DELETE CASCADE,
-                    note_id INTEGER
-                        REFERENCES profile_notes(id) ON DELETE SET NULL,
-                    created_at TEXT NOT NULL,
-                    UNIQUE(friction_event_id)
-                );
-
-                INSERT INTO inference_log_v17
-                    (id, user_id, friction_event_id, note_id, created_at)
-                    SELECT id, user_id, friction_event_id, note_id, created_at
-                    FROM inference_log;
-
-                DROP TABLE inference_log;
-                ALTER TABLE inference_log_v17 RENAME TO inference_log;
-
-                CREATE INDEX IF NOT EXISTS idx_inference_log_user
-                    ON inference_log(user_id);
-
-                PRAGMA user_version = 17;
-            """)
+            #
+            # The rebuild runs as one explicit transaction, statement by
+            # statement (executescript() would commit and run each statement
+            # on its own), so an interruption at any step rolls back to the
+            # intact v16 table and the next start-up simply retries.
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in self._V17_REBUILD:
+                    conn.execute(statement)
+                conn.execute("PRAGMA user_version = 17")
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
     def _run_migrations(self) -> None:
         """Apply forward-only, idempotent schema migrations tracked by PRAGMA user_version."""

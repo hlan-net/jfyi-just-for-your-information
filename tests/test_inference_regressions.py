@@ -61,8 +61,8 @@ async def test_unusable_llm_output_is_not_retried_forever(db, reply):
     assert engine._llm.complete.await_count == 1
 
 
-def test_migration_v16_to_v17_preserves_inference_log(tmp_path):
-    """The v17 rebuild keeps existing rows and makes note_id nullable / SET NULL."""
+def _make_v16_db(tmp_path):
+    """Build a database whose inference_log has the v16 shape and one processed event."""
     import sqlite3
 
     db_path = tmp_path / "v16.db"
@@ -73,7 +73,6 @@ def test_migration_v16_to_v17_preserves_inference_log(tmp_path):
     )
     note_id = d.add_note(1, "inferred", "style", 0.3, "inferred")
 
-    # Recreate the v16 shape of the table, with one processed event in it.
     conn = sqlite3.connect(db_path)
     conn.executescript("""
         DROP TABLE inference_log;
@@ -87,6 +86,7 @@ def test_migration_v16_to_v17_preserves_inference_log(tmp_path):
             created_at TEXT NOT NULL,
             UNIQUE(friction_event_id)
         );
+        CREATE INDEX idx_inference_log_user ON inference_log(user_id);
         PRAGMA user_version = 16;
     """)
     conn.execute(
@@ -96,6 +96,32 @@ def test_migration_v16_to_v17_preserves_inference_log(tmp_path):
     )
     conn.commit()
     conn.close()
+    return db_path, note_id
+
+
+def _schema_state(db_path):
+    """Return (user_version, note_id NOT NULL flag, table names, inference_log rows)."""
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        notnull = next(
+            r[3] for r in conn.execute("PRAGMA table_info(inference_log)") if r[1] == "note_id"
+        )
+        rows = conn.execute("SELECT friction_event_id, note_id FROM inference_log").fetchall()
+    finally:
+        conn.close()
+    return version, notnull, tables, rows
+
+
+def test_migration_v16_to_v17_preserves_inference_log(tmp_path):
+    """The v17 rebuild keeps existing rows and makes note_id nullable / SET NULL."""
+    db_path, note_id = _make_v16_db(tmp_path)
 
     d2 = Database(db_path)
     with d2._conn() as conn:
@@ -108,3 +134,118 @@ def test_migration_v16_to_v17_preserves_inference_log(tmp_path):
         rows = conn.execute("SELECT friction_event_id, note_id FROM inference_log").fetchall()
     assert [tuple(r) for r in rows] == [(1, None)]
     assert d2.get_uninferred_friction_events(1) == []
+
+
+class _Interrupted(Exception):
+    pass
+
+
+class _InterruptingConn:
+    """Wrap a connection and fail at the ``fail_at``-th step after the migration's BEGIN.
+
+    Steps are the rebuild statements, then the user_version bump, then the commit.
+    """
+
+    def __init__(self, conn, fail_at):
+        self._conn = conn
+        self._fail_at = fail_at
+        self._step = None
+
+    def _tick(self):
+        if self._step is None:
+            return
+        if self._step == self._fail_at:
+            raise _Interrupted
+        self._step += 1
+
+    def execute(self, sql, *args):
+        self._tick()
+        cur = self._conn.execute(sql, *args)
+        if sql.startswith("BEGIN"):
+            self._step = 0
+        return cur
+
+    def commit(self):
+        self._tick()
+        return self._conn.commit()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+@pytest.mark.parametrize("fail_at", range(len(Database._V17_REBUILD) + 2))
+def test_migration_v16_to_v17_interrupted_at_any_step_rolls_back(tmp_path, fail_at):
+    """An interruption anywhere in the rebuild leaves the full v16 schema; a rerun completes."""
+    import sqlite3
+
+    db_path, note_id = _make_v16_db(tmp_path)
+    d = Database.__new__(Database)
+    d.db_path = db_path
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        with pytest.raises(_Interrupted):
+            d._migrate_17_onwards(_InterruptingConn(conn, fail_at), 16)
+    finally:
+        conn.close()
+
+    version, notnull, tables, rows = _schema_state(db_path)
+    assert version == 16
+    assert notnull == 1
+    assert "inference_log_v17" not in tables
+    assert rows == [(1, note_id)]
+
+    Database(db_path)
+    version, notnull, tables, rows = _schema_state(db_path)
+    assert version == Database.SCHEMA_VERSION
+    assert notnull == 0
+    assert "inference_log_v17" not in tables
+    assert rows == [(1, note_id)]
+
+
+def test_migration_v16_to_v17_survives_process_kill_after_drop(tmp_path):
+    """A process killed right after the old table is dropped loses nothing on restart."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    db_path, note_id = _make_v16_db(tmp_path)
+    script = textwrap.dedent(f"""
+        import os, sqlite3
+        from jfyi.database import Database
+
+        class KillAfterDrop:
+            def __init__(self, conn):
+                self._conn = conn
+            def execute(self, sql, *args):
+                cur = self._conn.execute(sql, *args)
+                if sql.strip().startswith("DROP TABLE inference_log"):
+                    os._exit(3)
+                return cur
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        d = Database.__new__(Database)
+        d.db_path = {str(db_path)!r}
+        conn = sqlite3.connect(d.db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        d._migrate_17_onwards(KillAfterDrop(conn), 16)
+    """)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    proc = subprocess.run([sys.executable, "-c", script], env=env, timeout=60)
+    assert proc.returncode == 3
+
+    version, notnull, tables, rows = _schema_state(db_path)
+    assert version == 16
+    assert notnull == 1
+    assert "inference_log_v17" not in tables
+    assert rows == [(1, note_id)]
+
+    Database(db_path)
+    version, notnull, _, rows = _schema_state(db_path)
+    assert version == Database.SCHEMA_VERSION
+    assert notnull == 0
+    assert rows == [(1, note_id)]
