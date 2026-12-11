@@ -239,6 +239,30 @@ def test_session_ttl_setting_default():
     assert live_settings.session_ttl_seconds >= 60
 
 
+def test_session_cookie_expires_server_side(monkeypatch):
+    import time
+
+    from jfyi.auth import create_session_cookie, verify_session_cookie
+
+    cookie = create_session_cookie(7)
+    assert verify_session_cookie(cookie) == {"user_id": 7}
+
+    # The same cookie value, presented after the TTL has passed, is refused.
+    issued = time.time()
+    monkeypatch.setattr(time, "time", lambda: issued + 86400 * 2)
+    assert verify_session_cookie(cookie) is None
+
+
+def test_untimestamped_legacy_session_cookie_is_rejected():
+    from itsdangerous import URLSafeSerializer
+
+    from jfyi.auth import verify_session_cookie
+    from jfyi.config import settings as live_settings
+
+    legacy = URLSafeSerializer(live_settings.jwt_secret.get_secret_value()).dumps({"user_id": 7})
+    assert verify_session_cookie(legacy) is None
+
+
 # ── Synthesize apply (note → curated rules) ───────────────────────────────────
 
 

@@ -3,7 +3,7 @@ from typing import Any
 
 import jwt
 from authlib.integrations.starlette_client import OAuth
-from itsdangerous import URLSafeSerializer
+from itsdangerous import URLSafeTimedSerializer
 
 from .config import settings
 from .database import Database
@@ -127,15 +127,21 @@ def mcp_user_id_from_headers(headers: Any) -> int | None:
 
 
 def create_session_cookie(user_id: int) -> str:
-    """Create a signed session cookie value."""
-    serializer = URLSafeSerializer(settings.jwt_secret.get_secret_value())
+    """Create a signed, timestamped session cookie value."""
+    serializer = URLSafeTimedSerializer(settings.jwt_secret.get_secret_value())
     return serializer.dumps({"user_id": user_id})
 
 
 def verify_session_cookie(cookie_val: str) -> dict[str, Any] | None:
-    """Verify a signed session cookie and return its payload."""
-    serializer = URLSafeSerializer(settings.jwt_secret.get_secret_value())
+    """Verify a signed session cookie and return its payload.
+
+    The signature carries the issue time, and a cookie older than
+    ``session_ttl_seconds`` is rejected. The browser-side ``max-age`` alone is
+    not an expiry: a copied cookie value would otherwise stay valid for as long
+    as the signing secret does.
+    """
+    serializer = URLSafeTimedSerializer(settings.jwt_secret.get_secret_value())
     try:
-        return serializer.loads(cookie_val)
+        return serializer.loads(cookie_val, max_age=settings.session_ttl_seconds)
     except Exception:
         return None
