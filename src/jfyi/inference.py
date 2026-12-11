@@ -98,6 +98,9 @@ class InferenceEngine:
                         user_id,
                     )
 
+    async def _mark_unusable(self, user_id: int, event: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._db.mark_event_inferred, user_id, event["id"], None)
+
     async def _infer_from_friction(self, user_id: int, event: dict[str, Any]) -> None:
         """Call LLM to infer a developer principle from one friction event."""
         description = event.get("description") or event["event_type"]
@@ -115,24 +118,33 @@ class InferenceEngine:
         # contract. Plain string ops (no regex) avoid any backtracking risk.
         if raw.startswith("```"):
             raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        # An unusable reply still consumes the event (note_id=None). Leaving it
+        # unmarked would re-send the same event every tick, spending the daily
+        # token budget on it and starving newer events behind it in the queue.
         try:
             note_dict = json.loads(raw)
         except json.JSONDecodeError:
             logger.warning("InferenceEngine: LLM returned non-JSON: %s", raw[:100])
+            await self._mark_unusable(user_id, event)
             return
 
         if not isinstance(note_dict, dict):
             logger.warning(
                 "InferenceEngine: LLM returned JSON that is not an object: %s", raw[:100]
             )
+            await self._mark_unusable(user_id, event)
             return
 
-        text = note_dict.get("text", "").strip()
+        text = note_dict.get("text")
+        text = text.strip() if isinstance(text, str) else ""
         if not text:
             logger.warning("InferenceEngine: LLM returned empty text for rule.")
+            await self._mark_unusable(user_id, event)
             return
 
-        category = note_dict.get("category", "general")
+        category = note_dict.get("category")
+        if not isinstance(category, str) or not category.strip():
+            category = "general"
         try:
             confidence = float(note_dict.get("confidence", 0.3))
         except (ValueError, TypeError):

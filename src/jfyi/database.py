@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 class Database:
     """SQLite database manager for JFYI persistent state."""
 
+    # PRAGMA user_version after all migrations have run.
+    SCHEMA_VERSION = 17
+
     def __init__(self, db_path: Path, vector_store: VectorStore | None = None) -> None:
         self.db_path = db_path
         self._vs = vector_store
@@ -540,12 +543,46 @@ class Database:
                 PRAGMA user_version = 16;
             """)
 
+    def _migrate_17_onwards(self, conn: sqlite3.Connection, version: int) -> None:
+        if version < 17:
+            # inference_log.note_id was NOT NULL … ON DELETE CASCADE, so deleting
+            # an inferred note also deleted the record that its friction event
+            # had been processed — and the engine inferred the same note again
+            # on the next tick. It also left no way to record "processed, but
+            # produced no note". Rebuild with a nullable, SET NULL reference.
+            conn.executescript("""
+                CREATE TABLE inference_log_v17 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    friction_event_id INTEGER NOT NULL
+                        REFERENCES friction_events(id) ON DELETE CASCADE,
+                    note_id INTEGER
+                        REFERENCES profile_notes(id) ON DELETE SET NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(friction_event_id)
+                );
+
+                INSERT INTO inference_log_v17
+                    (id, user_id, friction_event_id, note_id, created_at)
+                    SELECT id, user_id, friction_event_id, note_id, created_at
+                    FROM inference_log;
+
+                DROP TABLE inference_log;
+                ALTER TABLE inference_log_v17 RENAME TO inference_log;
+
+                CREATE INDEX IF NOT EXISTS idx_inference_log_user
+                    ON inference_log(user_id);
+
+                PRAGMA user_version = 17;
+            """)
+
     def _run_migrations(self) -> None:
         """Apply forward-only, idempotent schema migrations tracked by PRAGMA user_version."""
         with self._conn() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             self._migrate_1_to_8(conn, version)
             self._migrate_9_to_16(conn, version)
+            self._migrate_17_onwards(conn, version)
 
     # ── Rule Injections (Decay + Effectiveness) ───────────────────────────
 
@@ -1551,8 +1588,14 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def mark_event_inferred(self, user_id: int, friction_event_id: int, note_id: int) -> None:
-        """Record that a friction event has been processed and produced the given note."""
+    def mark_event_inferred(
+        self, user_id: int, friction_event_id: int, note_id: int | None
+    ) -> None:
+        """Record that a friction event has been processed by the inference engine.
+
+        ``note_id`` is the note it produced, or None when the model's output was
+        unusable — the event is still consumed so it is not retried forever.
+        """
         now = datetime.now(UTC).isoformat()
         with self._conn() as conn:
             conn.execute(
