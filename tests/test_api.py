@@ -612,3 +612,56 @@ def test_llm_models_endpoint_lists_models_without_key(client):
     assert data["base_url"] == "http://aisa/v1"
     assert data["models"] == ["qwen3:8b", "llama3"]
     assert "aisa-secret" not in resp.text
+
+
+# ── Input validation ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("confidence", [-0.1, 1.5, 100])
+def test_out_of_range_confidence_is_rejected(client, confidence):
+    note = client.post("/api/profile/notes", json={"text": "n", "confidence": confidence})
+    assert note.status_code == 422
+    rule = client.post("/api/profile/rules", json={"text": "r", "confidence": confidence})
+    assert rule.status_code == 422
+
+
+def test_unknown_rule_scope_is_rejected(client):
+    resp = client.post("/api/profile/rules", json={"text": "r", "scope": "everywhere"})
+    assert resp.status_code == 422
+    for scope in ("global", "project", "agent"):
+        body = {"text": f"r {scope}", "scope": scope, "project_id": "p"}
+        resp = client.post("/api/profile/rules", json=body)
+        assert resp.status_code == 201, resp.text
+
+
+def test_synthesize_rejects_non_numeric_priority_keys(client):
+    client.put(
+        "/api/profile/synthesis-config",
+        json={"provider": "anthropic", "model": "m", "api_key": "sk-ant-test"},
+    )
+    ids = [
+        client.post("/api/profile/notes", json={"text": f"note {i}"}).json()["id"] for i in range(2)
+    ]
+    resp = client.post(
+        "/api/profile/notes/synthesize", json={"note_ids": ids, "priorities": {"first": 1}}
+    )
+    assert resp.status_code == 422
+
+
+def test_negative_limits_do_not_lift_the_cap(client):
+    for _ in range(3):
+        client.post(
+            "/api/interactions",
+            json={
+                "agent_name": "agent-b",
+                "prompt": "p",
+                "response": "r",
+                "was_corrected": True,
+                "correction_latency_s": 15.0,
+            },
+        )
+    # SQLite treats LIMIT -1 as "no limit".
+    assert client.get("/api/analytics/friction-events?limit=-1").json() == []
+    assert client.get("/api/developer/vibe-matches?limit=-1").json() == []
+    assert client.get("/api/developer/trend?days=-5").status_code == 200
+    assert client.get("/api/developer/rule-accumulation?weeks=-5").status_code == 200

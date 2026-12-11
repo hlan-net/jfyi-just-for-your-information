@@ -8,7 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 if TYPE_CHECKING:
     from ..inference import InferenceEngine
@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -52,6 +52,12 @@ class SynthesisConfigBody(BaseModel):
     base_url: str | None = None
 
 
+# A rule's confidence is a probability-like weight; the decay and budget code
+# assumes it stays within [0, 1].
+Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
+RuleScope = Literal["global", "project", "agent"]
+
+
 class SynthesizeRequest(BaseModel):
     note_ids: list[int]
     priorities: dict[str, int]  # JSON object keys are always strings
@@ -72,14 +78,14 @@ class SynthesizeApplyRequest(BaseModel):
 class NoteCreate(BaseModel):
     text: str
     category: str = "general"
-    confidence: float = 1.0
+    confidence: Confidence = 1.0
     agent_name: str | None = None
 
 
 class NoteUpdate(BaseModel):
     text: str
     category: str
-    confidence: float
+    confidence: Confidence
     agent_name: str | None = None
 
 
@@ -87,9 +93,9 @@ class RuleCreate(BaseModel):
     text: str
     category: str = "general"
     source_note_ids: list[int] = []
-    scope: str = "global"
+    scope: RuleScope = "global"
     project_id: str | None = None
-    confidence: float = 0.5
+    confidence: Confidence = 0.5
 
 
 class RuleValidateRequest(BaseModel):
@@ -99,9 +105,9 @@ class RuleValidateRequest(BaseModel):
 class RuleUpdate(BaseModel):
     text: str
     category: str
-    scope: str = "global"
+    scope: RuleScope = "global"
     project_id: str | None = None
-    confidence: float | None = None
+    confidence: Confidence | None = None
 
 
 class InteractionCreate(BaseModel):
@@ -856,7 +862,10 @@ def _register_synthesis_api(app: FastAPI) -> None:
         if len(notes) < 2:
             raise HTTPException(status_code=400, detail="Select at least 2 notes to synthesize.")
 
-        priorities = {int(k): v for k, v in body.priorities.items()}
+        try:
+            priorities = {int(k): v for k, v in body.priorities.items()}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="priorities keys must be note ids") from exc
         if cfg["provider"] == SERVER_PROVIDER:
             synthesizer = RuleSynthesizer.from_server_config(model=cfg["model"] or None)
             if synthesizer is None:
@@ -938,7 +947,9 @@ def _register_analytics_api(app: FastAPI) -> None:
     async def get_friction_events(
         current_user: CurrentUser, db: DBDep, agent_id: int | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:
-        return db.get_friction_events(user_id=current_user["id"], agent_id=agent_id, limit=limit)
+        return db.get_friction_events(
+            user_id=current_user["id"], agent_id=agent_id, limit=max(limit, 0)
+        )
 
     @app.post("/api/interactions", status_code=201)
     async def record_interaction(
@@ -973,7 +984,7 @@ def _register_developer_api(app: FastAPI) -> None:
     async def developer_trend(
         current_user: CurrentUser, db: DBDep, days: int = 30
     ) -> list[dict[str, Any]]:
-        return db.developer_trend(current_user["id"], days=min(days, 365))
+        return db.developer_trend(current_user["id"], days=max(1, min(days, 365)))
 
     @app.get("/api/developer/friction-by-agent")
     async def developer_friction_by_agent(
@@ -985,7 +996,7 @@ def _register_developer_api(app: FastAPI) -> None:
     async def developer_rule_accumulation(
         current_user: CurrentUser, db: DBDep, weeks: int = 12
     ) -> list[dict[str, Any]]:
-        return db.developer_rule_accumulation(current_user["id"], weeks=min(weeks, 52))
+        return db.developer_rule_accumulation(current_user["id"], weeks=max(1, min(weeks, 52)))
 
     @app.get("/api/developer/latency-distribution")
     async def developer_latency_distribution(
@@ -1036,7 +1047,7 @@ def _register_developer_api(app: FastAPI) -> None:
     async def developer_vibe_matches(
         current_user: CurrentUser, db: DBDep, limit: int = 20
     ) -> list[dict[str, Any]]:
-        return db.get_vibe_matches(current_user["id"], limit=min(limit, 100))
+        return db.get_vibe_matches(current_user["id"], limit=max(0, min(limit, 100)))
 
     @app.get("/api/analytics/friction-clusters")
     async def analytics_friction_clusters(
