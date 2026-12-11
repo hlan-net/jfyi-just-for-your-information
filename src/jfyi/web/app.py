@@ -28,9 +28,9 @@ from ..auth import (
     create_mcp_jwt,
     create_session_cookie,
     get_oauth_client_name,
+    mcp_user_id_from_headers,
     oauth,
     register_oauth_clients,
-    verify_mcp_jwt,
     verify_session_cookie,
 )
 from ..config import settings
@@ -175,30 +175,7 @@ def get_current_user(request: Request, db: Database = Depends(get_db)) -> dict[s
             user_id = payload.get("user_id")
 
     if not user_id:
-        token = None
-
-        # 1. Authorization: Bearer <token> (case-insensitive scheme check)
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.lower().startswith("bearer "):
-            parts = auth_header.split(" ", 1)
-            if len(parts) > 1:
-                token = parts[1].strip()
-
-        # 2. X-MCP-Token: <token>
-        if not token:
-            token = request.headers.get("X-MCP-Token")
-
-        # 3. X-Agy-Token: <token> (Support for the new Antigravity CLI)
-        if not token:
-            token = request.headers.get("X-Agy-Token")
-
-        if token:
-            payload = verify_mcp_jwt(token)
-            if payload and "sub" in payload:
-                try:
-                    user_id = int(payload["sub"])
-                except (ValueError, TypeError):
-                    pass
+        user_id = mcp_user_id_from_headers(request.headers)
 
     if not user_id:
         raise HTTPException(status_code=401, detail="Unauthorized")

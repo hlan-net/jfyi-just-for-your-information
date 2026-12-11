@@ -33,36 +33,19 @@ def _get_db_and_analytics(data_dir: Path):
     return db, analytics, retriever
 
 
-def _authenticate(request, db, settings, verify_mcp_jwt) -> int | None:
+def _authenticate(request, db, settings) -> int | None:
+    from .auth import mcp_user_id_from_headers
+
     if settings.single_user_mode:
         user = db.get_user_by_email("local@jfyi.internal")
         return user["id"] if user else None
 
-    token = None
-
-    # 1. Authorization: Bearer <token> (case-insensitive scheme check)
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        parts = auth_header.split(" ", 1)
-        if len(parts) > 1:
-            token = parts[1].strip()
-
-    # 2. X-MCP-Token: <token>
-    if not token:
-        token = request.headers.get("x-mcp-token")
-
-    # 3. X-Agy-Token: <token> (Support for the new Antigravity CLI)
-    if not token:
-        token = request.headers.get("x-agy-token")
-
-    if token:
-        payload = verify_mcp_jwt(token)
-        if payload and "sub" in payload:
-            try:
-                return int(payload["sub"])
-            except (ValueError, TypeError):
-                pass
-    return None
+    # A valid signature is not enough: the token outlives the account, so a
+    # deleted user's token must stop working.
+    user_id = mcp_user_id_from_headers(request.headers)
+    if user_id is None or not db.get_user_by_id(user_id):
+        return None
+    return user_id
 
 
 def _unauthorized(request=None):
@@ -93,14 +76,12 @@ def _init_options(mcp_server):
     )
 
 
-def _build_sse_handler(
-    db, analytics, sse_transport, build_mcp_server, settings, verify_mcp_jwt, retriever=None
-):
+def _build_sse_handler(db, analytics, sse_transport, build_mcp_server, settings, retriever=None):
     """Legacy MCP SSE transport (GET to open long-poll; POST /mcp/messages/ for JSON-RPC)."""
     from starlette.requests import Request
 
     async def handle_sse(request: Request):
-        user_id = _authenticate(request, db, settings, verify_mcp_jwt)
+        user_id = _authenticate(request, db, settings)
         if not user_id:
             return _unauthorized(request)
 
@@ -119,9 +100,7 @@ def _build_sse_handler(
     return handle_sse
 
 
-def _build_streamable_handler(
-    db, analytics, build_mcp_server, settings, verify_mcp_jwt, retriever=None
-):
+def _build_streamable_handler(db, analytics, build_mcp_server, settings, retriever=None):
     """MCP Streamable HTTP transport (single POST endpoint, stateless per request).
 
     Authentication is HTTP-level (401 + ``WWW-Authenticate`` carrying the OAuth
@@ -139,7 +118,7 @@ def _build_streamable_handler(
     logging.getLogger("mcp.server.streamable_http_manager").setLevel(logging.WARNING)
 
     async def handle_streamable(request: Request):
-        user_id = _authenticate(request, db, settings, verify_mcp_jwt)
+        user_id = _authenticate(request, db, settings)
         if not user_id:
             return _unauthorized(request)
 
@@ -173,7 +152,6 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
     """
     from mcp.server.sse import SseServerTransport
 
-    from .auth import verify_mcp_jwt
     from .config import settings
     from .server import build_mcp_server
 
@@ -185,7 +163,6 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
         sse_transport,
         build_mcp_server,
         settings,
-        verify_mcp_jwt,
         retriever=retriever,
     )
     handle_streamable = _build_streamable_handler(
@@ -193,7 +170,6 @@ def _mount_mcp_routes(web_app, db, analytics, retriever=None):
         analytics,
         build_mcp_server,
         settings,
-        verify_mcp_jwt,
         retriever=retriever,
     )
 

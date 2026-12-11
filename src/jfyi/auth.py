@@ -98,6 +98,34 @@ def verify_mcp_jwt(token: str) -> dict[str, Any] | None:
         return None
 
 
+def mcp_user_id_from_headers(headers: Any) -> int | None:
+    """Resolve the user id from an MCP token carried in request headers.
+
+    Accepted carriers, in order: ``Authorization: Bearer <token>`` (scheme is
+    case-insensitive), ``X-MCP-Token`` and ``X-Agy-Token`` (Antigravity CLI).
+    Returns None when no valid token is present. The caller is responsible for
+    checking that the user still exists.
+    """
+    token = None
+    auth_header = headers.get("authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        token = headers.get("x-mcp-token")
+    if not token:
+        token = headers.get("x-agy-token")
+    if not token:
+        return None
+
+    payload = verify_mcp_jwt(token)
+    if not payload or "sub" not in payload:
+        return None
+    try:
+        return int(payload["sub"])
+    except (ValueError, TypeError):
+        return None
+
+
 def create_session_cookie(user_id: int) -> str:
     """Create a signed session cookie value."""
     serializer = URLSafeSerializer(settings.jwt_secret.get_secret_value())

@@ -125,6 +125,15 @@ async def test_alternate_token_headers_are_accepted(client, header):
     assert "tools" in _sse_messages(resp.text)[-1]["result"]
 
 
+async def test_token_of_deleted_user_is_rejected(client, db):
+    """A validly signed token must stop working once its account is gone."""
+    token = create_mcp_jwt(2)
+    assert (await _post(client, _rpc("tools/list"), token=token)).status_code == 200
+    assert db.delete_user(2)
+    resp = await _post(client, _rpc("tools/list"), token=token)
+    assert resp.status_code == 401
+
+
 # ── Stateless Streamable HTTP ──────────────────────────────────────────────────
 
 
