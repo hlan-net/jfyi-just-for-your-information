@@ -651,7 +651,7 @@ def _register_profile_api(app: FastAPI) -> None:
     async def get_notes(
         current_user: CurrentUser, db: DBDep, category: str | None = None
     ) -> list[dict[str, Any]]:
-        return db.get_notes(user_id=current_user["id"], category=category)
+        return await asyncio.to_thread(db.get_notes, user_id=current_user["id"], category=category)
 
     @app.post("/api/profile/notes", status_code=201)
     async def create_note(body: NoteCreate, current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
@@ -978,37 +978,41 @@ def _register_analytics_api(app: FastAPI) -> None:
 def _register_developer_api(app: FastAPI) -> None:
     @app.get("/api/developer/summary")
     async def developer_summary(current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
-        return db.developer_summary(current_user["id"])
+        return await asyncio.to_thread(db.developer_summary, current_user["id"])
 
     @app.get("/api/developer/trend")
     async def developer_trend(
         current_user: CurrentUser, db: DBDep, days: int = 30
     ) -> list[dict[str, Any]]:
-        return db.developer_trend(current_user["id"], days=max(1, min(days, 365)))
+        return await asyncio.to_thread(
+            db.developer_trend, current_user["id"], days=max(1, min(days, 365))
+        )
 
     @app.get("/api/developer/friction-by-agent")
     async def developer_friction_by_agent(
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
-        return db.developer_friction_by_agent(current_user["id"])
+        return await asyncio.to_thread(db.developer_friction_by_agent, current_user["id"])
 
     @app.get("/api/developer/rule-accumulation")
     async def developer_rule_accumulation(
         current_user: CurrentUser, db: DBDep, weeks: int = 12
     ) -> list[dict[str, Any]]:
-        return db.developer_rule_accumulation(current_user["id"], weeks=max(1, min(weeks, 52)))
+        return await asyncio.to_thread(
+            db.developer_rule_accumulation, current_user["id"], weeks=max(1, min(weeks, 52))
+        )
 
     @app.get("/api/developer/latency-distribution")
     async def developer_latency_distribution(
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
-        return db.developer_latency_distribution(current_user["id"])
+        return await asyncio.to_thread(db.developer_latency_distribution, current_user["id"])
 
     @app.get("/api/developer/rule-confidence")
     async def developer_rule_confidence(
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
-        return db.developer_rule_confidence(current_user["id"])
+        return await asyncio.to_thread(db.developer_rule_confidence, current_user["id"])
 
     @app.get("/api/developer/retirement-queue")
     async def developer_retirement_queue(
@@ -1047,7 +1051,9 @@ def _register_developer_api(app: FastAPI) -> None:
     async def developer_vibe_matches(
         current_user: CurrentUser, db: DBDep, limit: int = 20
     ) -> list[dict[str, Any]]:
-        return db.get_vibe_matches(current_user["id"], limit=max(0, min(limit, 100)))
+        return await asyncio.to_thread(
+            db.get_vibe_matches, current_user["id"], limit=max(0, min(limit, 100))
+        )
 
     @app.get("/api/analytics/friction-clusters")
     async def analytics_friction_clusters(
