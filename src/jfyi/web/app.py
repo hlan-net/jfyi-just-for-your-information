@@ -482,7 +482,12 @@ def _register_auth_api(app: FastAPI) -> None:
         merge_intent_id = None
         merge_cookie = request.cookies.get("jfyi_merge_intent")
         if merge_cookie:
-            merge_intent_id = int(merge_cookie)
+            # The cookie is client-controlled; a malformed value means "no intent",
+            # not a 500 in the middle of a login.
+            try:
+                merge_intent_id = int(merge_cookie)
+            except ValueError:
+                merge_intent_id = None
 
         # CASE A: User is logged in AND explicitly requested a merge
         if session_user_id and merge_intent_id == session_user_id:
