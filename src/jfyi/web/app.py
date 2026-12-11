@@ -1452,6 +1452,20 @@ def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
     return hmac.compare_digest(expected.encode("utf-8"), str(challenge).encode("utf-8"))
 
 
+def _redirect_uri_matches(code_data: dict[str, Any], redirect_uri: Any) -> bool:
+    """Check the token request's redirect_uri against the one the code was issued for.
+
+    RFC 6749 §4.1.3: when ``/authorize`` received a redirect_uri (it always does
+    here), the token request must repeat it and the two must be identical. A
+    code issued with a PKCE challenge may omit it: the verified code_verifier
+    already binds the code to the client that started the flow (OAuth 2.1,
+    RFC 9700 §2.1.1). When it is sent, it must match either way.
+    """
+    if redirect_uri is None:
+        return bool(code_data.get("code_challenge"))
+    return redirect_uri == code_data["redirect_uri"]
+
+
 def _register_oauth_server_api(app: FastAPI) -> None:
     import secrets
     import time
@@ -1593,6 +1607,15 @@ def _register_oauth_server_api(app: FastAPI) -> None:
                     content={
                         "error": "invalid_grant",
                         "error_description": "PKCE verification failed",
+                    },
+                )
+
+            if not _redirect_uri_matches(code_data, form_data.get("redirect_uri")):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "invalid_grant",
+                        "error_description": "redirect_uri does not match the authorize request",
                     },
                 )
 

@@ -45,8 +45,11 @@ def _authorize(client, **extra) -> str:
     return query["code"][0]
 
 
-def _token(client, code: str, **extra):
+def _token(client, code: str, redirect_uri: str | None = REDIRECT, **extra):
+    """Redeem a code; like the MCP SDK clients, send redirect_uri unless told not to."""
     data = {"grant_type": "authorization_code", "code": code, "client_id": "cli", **extra}
+    if redirect_uri is not None:
+        data["redirect_uri"] = redirect_uri
     return client.post("/mcp/oauth/token", data=data)
 
 
@@ -134,7 +137,12 @@ def test_wrong_client_id_rejected(client):
     code = _authorize(client)
     resp = client.post(
         "/mcp/oauth/token",
-        data={"grant_type": "authorization_code", "code": code, "client_id": "other"},
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": "other",
+            "redirect_uri": REDIRECT,
+        },
     )
     assert resp.status_code == 400
     assert resp.json()["error"] == "invalid_client"
@@ -160,3 +168,53 @@ def test_unauthenticated_authorize_redirects_to_login(client):
     assert "oauth_next" in set_cookie
     assert "secure" in set_cookie.lower()
     assert "httponly" in set_cookie.lower()
+
+
+# ── redirect_uri at the token endpoint (RFC 6749 §4.1.3) ───────────────────────
+
+
+@pytest.mark.parametrize("pkce", [False, True])
+def test_matching_redirect_uri_is_accepted(client, pkce):
+    extra = {"code_challenge": _s256(VERIFIER), "code_challenge_method": "S256"} if pkce else {}
+    code = _authorize(client, **extra)
+    verifier = {"code_verifier": VERIFIER} if pkce else {}
+    assert _token(client, code, redirect_uri=REDIRECT, **verifier).status_code == 200
+
+
+@pytest.mark.parametrize("pkce", [False, True])
+@pytest.mark.parametrize(
+    "other",
+    [
+        "http://localhost:9999/other",
+        "http://localhost:9999/callback/",
+        "http://127.0.0.1:9999/callback",
+    ],
+)
+def test_mismatched_redirect_uri_is_rejected(client, pkce, other):
+    extra = {"code_challenge": _s256(VERIFIER), "code_challenge_method": "S256"} if pkce else {}
+    code = _authorize(client, **extra)
+    verifier = {"code_verifier": VERIFIER} if pkce else {}
+    resp = _token(client, code, redirect_uri=other, **verifier)
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_grant"
+    # The failed attempt consumed the code.
+    assert _token(client, code, **verifier).status_code == 400
+
+
+def test_omitted_redirect_uri_is_rejected_without_pkce(client):
+    code = _authorize(client)
+    resp = _token(client, code, redirect_uri=None)
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_grant"
+
+
+def test_omitted_redirect_uri_is_accepted_with_verified_pkce(client):
+    """PKCE already binds the code to the client that started the flow."""
+    code = _authorize(client, code_challenge=_s256(VERIFIER), code_challenge_method="S256")
+    assert _token(client, code, redirect_uri=None, code_verifier=VERIFIER).status_code == 200
+
+
+def test_omitted_redirect_uri_does_not_bypass_pkce(client):
+    code = _authorize(client, code_challenge=_s256(VERIFIER), code_challenge_method="S256")
+    resp = _token(client, code, redirect_uri=None, code_verifier="not-the-verifier")
+    assert resp.status_code == 400
