@@ -631,6 +631,31 @@ def test_merge_accounts_reassigns_every_vector_collection(tmp_path):
     assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
 
 
+def test_failed_merge_reindex_is_repaired_on_next_start(tmp_path, monkeypatch):
+    """If the post-merge reindex fails, the startup reconcile must fix every collection."""
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "merge.db", vector_store=vs)
+    d.create_user("admin@example.com")
+    d.create_user("second@example.com")
+    note_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(2, "Keep diffs small", category="style")
+    episodic_id = d.episodic_add("s1", 2, "summary", "worked on the merge flow")
+
+    def failing_reindex(user_id):
+        raise RuntimeError("vector store unavailable")
+
+    monkeypatch.setattr(d, "_reindex_user_vectors", failing_reindex)
+    d.merge_accounts(2, 1)
+    assert vs.meta[("episodic", episodic_id)]["user_id"] == 2  # still stale
+
+    Database(tmp_path / "merge.db", vector_store=vs)  # next start reconciles
+
+    assert vs.meta[("notes", str(note_id))]["user_id"] == 1
+    assert vs.meta[("rules", str(rule_id))]["user_id"] == 1
+    assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
+    assert vs.meta[("episodic", episodic_id)]["session_id"] == "s1"
+
+
 def test_merge_accounts_keeps_admin_role(tmp_path):
     """Merging the only admin into a regular account must not leave zero admins."""
     d = _two_users(tmp_path)

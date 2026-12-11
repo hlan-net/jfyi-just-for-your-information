@@ -38,8 +38,10 @@ class Database:
 
         Re-indexes every existing note into the `notes` collection and removes
         stale `rules` entries whose IDs match notes (those came from the
-        pre-v2.9 single `profile_rules` table). Curated rules are re-indexed
-        from `profile_rules` separately.
+        pre-v2.9 single `profile_rules` table). Curated rules, journal entries
+        and episodic memory are re-indexed from their tables too, so entries
+        whose owner changed (account merge) regain the right ``user_id``
+        metadata even if the post-merge reindex failed.
 
         Safe to run on every startup: ChromaDB upsert is idempotent, and any
         IDs without a backing row are quietly ignored.
@@ -57,6 +59,9 @@ class Database:
                 journal_rows = conn.execute(
                     "SELECT id, user_id, title, content_md, entry_type, project_id, "
                     "entry_date, source FROM journal_entries"
+                ).fetchall()
+                episodic_rows = conn.execute(
+                    "SELECT id, session_id, user_id, summary FROM episodic_memory"
                 ).fetchall()
         except sqlite3.OperationalError:
             # Tables not present (pre-migration call path); nothing to reconcile.
@@ -94,6 +99,13 @@ class Database:
                 str(r["id"]),
                 self._journal_text(r["title"], r["content_md"]),
                 self._journal_vector_meta(dict(r)),
+            )
+        for r in episodic_rows:
+            self._vs.add(
+                "episodic",
+                r["id"],
+                r["summary"] or "",
+                {"session_id": r["session_id"], "user_id": r["user_id"]},
             )
         try:
             live_journal_ids = {str(r["id"]) for r in journal_rows}
@@ -1031,7 +1043,8 @@ class Database:
                 self._reindex_user_vectors(target_user_id)
             except Exception:
                 # The merge itself is committed; a stale index is repaired by
-                # the reconcile pass on the next start.
+                # the reconcile pass on the next start (_reconcile_vector_indexes
+                # re-upserts notes, rules, journal and episodic entries).
                 logger.exception("Vector reindex after account merge failed")
 
     def _reindex_user_vectors(self, user_id: int) -> None:
