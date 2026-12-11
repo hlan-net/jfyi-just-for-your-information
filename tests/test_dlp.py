@@ -79,3 +79,32 @@ def test_redacts_bare_jwt() -> None:
     redacted, fired = redact(f"token was {jwt} in the log")
     assert "jwt" in fired
     assert jwt not in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the bearer of bad news",
+        "Bearer tokens are sent in the Authorization header.",
+        "a bearer token, as described above",
+    ],
+)
+def test_bearer_in_prose_is_not_redacted(text):
+    redacted, fired = redact(text)
+    assert redacted == text
+    assert "bearer_token" not in fired
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Bearer abc.def.ghi",
+        "Authorization: Bearer abc123",
+        "authorization: bearer ABCDEFGHIJKLMNOPQRSTUVWX",
+        "Bearer dGhpcyBpcyBhIHRva2Vu==",
+    ],
+)
+def test_bearer_credentials_are_redacted(text):
+    redacted, fired = redact(text)
+    assert "bearer_token" in fired
+    assert redacted.endswith("[REDACTED:bearer_token]")

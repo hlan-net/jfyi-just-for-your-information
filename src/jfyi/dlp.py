@@ -25,7 +25,20 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "openai_key",
         re.compile(r"sk-[A-Za-z0-9]{20,}|\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}"),
     ),
-    ("bearer_token", re.compile(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)),
+    # "Bearer <word>" is also ordinary prose ("the bearer of bad news"), so the
+    # token must look like a credential: it contains a digit, or an inner
+    # '.', '_', '~' or '+', or is at least 16 characters long.
+    (
+        "bearer_token",
+        re.compile(
+            r"Bearer\s+"
+            r"(?:(?=[A-Za-z\-._~+/]*[0-9])"
+            r"|(?=[A-Za-z0-9\-/]*[._~+][A-Za-z0-9])"
+            r"|(?=[A-Za-z0-9\-._~+/]{16}))"
+            r"[A-Za-z0-9\-._~+/]+=*",
+            re.IGNORECASE,
+        ),
+    ),
     (
         "jwt",
         re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),
