@@ -5,6 +5,20 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ---
 
+## [Unreleased] — Tech-debt sweep (security and correctness fixes)
+
+- **MCP OAuth server**: `POST /mcp/oauth/token` now verifies the PKCE `code_verifier` (S256 / plain) whenever `/authorize` received a `code_challenge` — it was stored but never checked. Authorization codes expire after 10 minutes and stale ones are purged; `expires_in` reports the real token lifetime (365 days, was "10 years"); the discovery document advertises `code_challenge_methods_supported`.
+- **MCP auth**: a token whose account has been deleted is rejected (401) on the MCP transports; previously only the dashboard checked. Token extraction is shared between `cli.py` and `web/app.py` (`auth.mcp_user_id_from_headers`).
+- **Login callback**: the unsigned `oauth_next` cookie can only resume `/mcp/oauth/authorize` (same-origin relative redirect) instead of being followed verbatim; a malformed `jfyi_merge_intent` cookie no longer causes a 500.
+- **Inference engine — schema migration v17**: `inference_log.note_id` becomes nullable with `ON DELETE SET NULL` (table rebuilt, rows preserved). Deleting an inferred note no longer re-queues its friction event (the note used to come back on the next tick), and replies the engine cannot parse are recorded as processed instead of being retried every tick against the daily token cap.
+- **`discover_tools` proxy**: arguments of proxied tools are validated against the tool's `inputSchema` (a missing field used to surface as a bare `KeyError` string); the capability listing no longer prints a literal `{{...}}`; `warm_agent` logs LLM failures before falling back.
+- **DLP**: redacts OpenAI project / service-account / admin keys (`sk-proj-…`), GitHub OAuth / app / refresh tokens and fine-grained PATs, and AWS STS keys (`ASIA…`). Rule names unchanged.
+- **Analytics**: friction score is clamped to `[0, 1]` for negative latency / edit counts.
+- **Storage**: deleting a user removes their artifact files from disk; expired short-term memory rows are swept on write.
+- **Accounts**: merging an admin account into a regular one keeps the admin role (merging the only admin used to leave the instance without one).
+- **Dependencies**: removed unused `sqlalchemy` and `aiosqlite`; `python-multipart` (needed by the OAuth token endpoint) is now declared explicitly.
+- **Ops / CI / docs**: docker-compose healthcheck probes the unauthenticated `/api/system/status` (it probed an authenticated route and never went healthy); CI runs `ruff format --check` and caches the ONNX model the tests actually download; `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` no longer describe SQLAlchemy persistence or unread `JFYI_DB_PATH` / `JFYI_DATA_DIR` settings.
+
 ## [v2.18.0] — Inference endpoints (AISA), Streamable HTTP fix and MCP SDK 2.x
 
 - **MCP SDK 2.x** (`mcp>=2.3.0,<3`, protocol revision 2026-07-28): `build_mcp_server` now registers its handlers through the `Server(on_list_tools=…, on_call_tool=…, on_list_resources=…, on_read_resource=…)` constructor and returns typed results (`ListToolsResult`, `CallToolResult`, …); a crashing tool still comes back as an `isError` result rather than a JSON-RPC error, as the 1.x decorator did. Tool arguments are validated against the catalogue's `inputSchema` before dispatch (`jsonschema`, now an explicit dependency) and rejected as `Input validation error: …` / `isError`, exactly as the 1.x decorator did — the 2.x low-level `Server` leaves that to the handler. The Streamable HTTP handler drops its hand-rolled transport + `Server.run(stateless=True)` for the SDK's `StreamableHTTPSessionManager(stateless=True)` per request, which owns the transport lifecycle. Legacy SSE and stdio keep using `Server.run`. The transport tests added in the previous entry pass unchanged on 2.x. Closes the Dependabot `mcp` major bump; `run_stdio` now reports the real version instead of a hard-coded `2.1.0`.
