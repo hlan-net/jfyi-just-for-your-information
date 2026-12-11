@@ -3,7 +3,7 @@
 import secrets
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +12,8 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="JFYI_", env_file=".env", extra="ignore")
 
+    # Unset, empty or whitespace-only → a random per-process secret (see
+    # _blank_jwt_secret_is_unset).
     jwt_secret: SecretStr = SecretStr(secrets.token_hex(32))
 
     # Storage
@@ -113,6 +115,19 @@ class Settings(BaseSettings):
     itr_token_budget: int = 2000  # max combined token cost for retrieved tools
     itr_k_tools: int = 3  # candidate tools to fetch from vector index
     itr_k_rules: int = 5  # candidate rules to fetch from vector index (reserved for Phase 4)
+
+    @model_validator(mode="after")
+    def _blank_jwt_secret_is_unset(self) -> "Settings":
+        """Treat an empty or whitespace-only JFYI_JWT_SECRET exactly like an unset one.
+
+        The value falls back to the generated per-process default and the field
+        is dropped from ``model_fields_set``, so start-up still reports that no
+        secret is configured.
+        """
+        if "jwt_secret" in self.model_fields_set and not self.jwt_secret.get_secret_value().strip():
+            self.jwt_secret = type(self).model_fields["jwt_secret"].default
+            self.model_fields_set.discard("jwt_secret")
+        return self
 
     @property
     def local_scripts_enabled(self) -> bool:
