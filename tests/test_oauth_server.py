@@ -115,6 +115,41 @@ def test_unknown_challenge_method_rejected(client):
     assert resp.status_code == 400
 
 
+@pytest.mark.parametrize("challenge", ["", " ", "\t \n"])
+@pytest.mark.parametrize("method", [None, "S256", "plain"])
+def test_authorize_rejects_empty_or_blank_challenge(client, challenge, method):
+    params = {"client_id": "cli", "redirect_uri": REDIRECT, "state": "xyz"}
+    params["code_challenge"] = challenge
+    if method is not None:
+        params["code_challenge_method"] = method
+    resp = client.get("/mcp/oauth/authorize", params=params)
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_request"
+    assert "location" not in resp.headers
+
+
+def test_authorize_without_challenge_still_binds_redirect_uri(client):
+    """PKCE stays optional; a code issued without it is bound to its redirect_uri."""
+    code = _authorize(client)
+    assert _token(client, code, redirect_uri="http://localhost:1/other").status_code == 400
+    code = _authorize(client)
+    assert _token(client, code, redirect_uri=None).status_code == 400
+    code = _authorize(client)
+    assert _token(client, code).status_code == 200
+
+
+@pytest.mark.parametrize("challenge", ["", " ", "\t"])
+@pytest.mark.parametrize("method", [None, "S256", "plain"])
+@pytest.mark.parametrize("verifier", [None, "", " ", "\t", VERIFIER])
+def test_stored_empty_or_blank_challenge_never_verifies(challenge, method, verifier):
+    code_data = {"code_challenge": challenge, "code_challenge_method": method}
+    assert web_app._pkce_verified(code_data, verifier) is False
+
+
+def test_no_stored_challenge_needs_no_verifier():
+    assert web_app._pkce_verified({"code_challenge": None}, None) is True
+
+
 def test_code_is_single_use(client):
     code = _authorize(client)
     assert _token(client, code).status_code == 200

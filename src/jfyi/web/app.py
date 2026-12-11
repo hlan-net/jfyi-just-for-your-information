@@ -1430,15 +1430,18 @@ def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
 
     A code issued without a challenge has nothing to verify. Once a challenge was
     sent, the verifier is mandatory — otherwise an intercepted code could be
-    redeemed by anyone, since MCP clients are public (no client secret).
+    redeemed by anyone, since MCP clients are public (no client secret). A
+    stored challenge that is empty or blank never verifies.
     """
     import base64
     import hashlib
     import hmac
 
     challenge = code_data.get("code_challenge")
-    if not challenge:
+    if challenge is None:
         return True
+    if not isinstance(challenge, str) or not challenge.strip():
+        return False
     if not isinstance(code_verifier, str) or not code_verifier:
         return False
     method = code_data.get("code_challenge_method") or "plain"
@@ -1547,6 +1550,16 @@ def _register_oauth_server_api(app: FastAPI) -> None:
                 content={
                     "error": "invalid_request",
                     "error_description": "redirect_uri must target localhost",
+                },
+            )
+
+        # PKCE is optional, but a code_challenge that is sent must carry a value.
+        if code_challenge is not None and not code_challenge.strip():
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "invalid_request",
+                    "error_description": "code_challenge must not be empty",
                 },
             )
 
