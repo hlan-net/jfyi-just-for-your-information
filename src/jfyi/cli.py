@@ -33,6 +33,30 @@ def _get_db_and_analytics(data_dir: Path):
     return db, analytics, retriever
 
 
+def _ephemeral_secret_warning(settings) -> str | None:
+    """Return a warning when the signing secret will not survive a restart.
+
+    ``jwt_secret`` defaults to a random per-process value. Outside single-user
+    mode that silently invalidates every MCP token and dashboard session each
+    time the process restarts.
+    """
+    if settings.single_user_mode or "jwt_secret" in settings.model_fields_set:
+        return None
+    return (
+        "JFYI_JWT_SECRET is not set: a random secret was generated for this process. "
+        "Every MCP token and dashboard session stops working when the server restarts. "
+        "Set JFYI_JWT_SECRET to a long random value to keep them valid."
+    )
+
+
+def _warn_if_ephemeral_secret() -> None:
+    from .config import settings
+
+    message = _ephemeral_secret_warning(settings)
+    if message:
+        console.print(f"[bold yellow]WARNING:[/bold yellow] {message}")
+
+
 def _authenticate(request, db, settings) -> int | None:
     from .auth import mcp_user_id_from_headers
 
@@ -213,6 +237,7 @@ def serve(
         console.print(
             f"[cyan]Starting JFYI MCP server v{__version__} (SSE) on {host}:{port}…[/cyan]"
         )
+        _warn_if_ephemeral_secret()
         import uvicorn
 
         from .web.app import create_app
@@ -238,5 +263,6 @@ def dashboard(
     from .web.app import create_app
 
     web_app = create_app(db, analytics)
+    _warn_if_ephemeral_secret()
     console.print(f"[cyan]Starting JFYI Dashboard v{__version__} on http://{host}:{port}[/cyan]")
     uvicorn.run(web_app, host=host, port=port)
