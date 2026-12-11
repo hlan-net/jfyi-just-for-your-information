@@ -200,6 +200,52 @@ async def test_run_local_script_unknown_artifact(db, analytics):
     assert "not found" in result[0].text.lower()
 
 
+async def test_run_local_script_can_be_disabled(db, analytics, monkeypatch):
+    from jfyi.config import settings
+
+    monkeypatch.setattr(settings, "enable_local_scripts", False)
+    await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
+    artifact_id = db.artifact_list(1)[0]["id"]
+    result = await dispatch_tool(
+        "run_local_script",
+        {"artifact_id": artifact_id, "script": "print('ran')"},
+        db,
+        analytics,
+        user_id=1,
+    )
+    assert "disabled" in result[0].text
+    assert "ran" not in result[0].text
+
+
+async def test_run_local_script_does_not_import_from_tmp(db, analytics):
+    await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
+    artifact_id = db.artifact_list(1)[0]["id"]
+    result = await dispatch_tool(
+        "run_local_script",
+        {"artifact_id": artifact_id, "script": "import sys; print('/tmp' in sys.path)"},
+        db,
+        analytics,
+        user_id=1,
+    )
+    assert result[0].text.strip() == "False"
+
+
+async def test_run_local_script_tolerates_non_utf8_output(db, analytics):
+    await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
+    artifact_id = db.artifact_list(1)[0]["id"]
+    result = await dispatch_tool(
+        "run_local_script",
+        {
+            "artifact_id": artifact_id,
+            "script": "import sys; sys.stdout.buffer.write(b'ok \\xff\\n')",
+        },
+        db,
+        analytics,
+        user_id=1,
+    )
+    assert result[0].text.startswith("ok")
+
+
 async def test_run_local_script_timeout(db, analytics):
     await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
     artifact_id = db.artifact_list(1)[0]["id"]

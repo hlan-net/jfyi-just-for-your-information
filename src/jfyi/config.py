@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     inference_daily_token_cap: int = 50_000
     inference_model: str = "claude-haiku-4-5-20251001"
 
+    # run_local_script executes agent-supplied Python as the server's own OS user.
+    # Set to false to switch the tool off, e.g. on a shared multi-user instance.
+    enable_local_scripts: bool = True
+
     # DLP / PII redaction
     dlp_enabled: bool = True  # Set to false in local dev to bypass redaction
 

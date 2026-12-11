@@ -920,7 +920,21 @@ async def dispatch_tool(
 
     if name == "run_local_script":
         import os
+        import signal
         import tempfile
+
+        from .config import settings as _settings
+
+        if not _settings.enable_local_scripts:
+            return [
+                TextContent(
+                    type="text",
+                    text=(
+                        "run_local_script is disabled on this server "
+                        "(JFYI_ENABLE_LOCAL_SCRIPTS=false)."
+                    ),
+                )
+            ]
 
         artifact = db.artifact_get(user_id, arguments["artifact_id"])
         if not artifact:
@@ -940,20 +954,32 @@ async def dispatch_tool(
             # Minimal env: only PATH so the subprocess can find python3 but inherits
             # no secrets (API keys, tokens) from the parent process environment.
             safe_env = {"PATH": os.environ.get("PATH", "/usr/bin:/usr/local/bin")}
+            # -I (isolated mode): the script's directory (/tmp, world-writable) is
+            # not put on sys.path, so a planted /tmp/json.py cannot hijack an
+            # import, and PYTHON* variables and the user site are ignored.
+            # start_new_session: the script gets its own process group, so a
+            # timeout also kills any children it spawned.
             proc = await asyncio.create_subprocess_exec(
                 "python3",
+                "-I",
                 script_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=safe_env,
+                start_new_session=True,
             )
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
             except TimeoutError:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
                 await proc.communicate()
                 return [TextContent(type="text", text="Script timed out after 10 seconds.")]
-            output = stdout.decode() or stderr.decode() or "(no output)"
+            output = (
+                stdout.decode(errors="replace") or stderr.decode(errors="replace") or "(no output)"
+            )
             lines = output.splitlines()
             if len(lines) > 50:
                 lines = lines[:50] + [f"... ({len(lines) - 50} lines truncated)"]
