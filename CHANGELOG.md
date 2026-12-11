@@ -23,7 +23,7 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 - **CSV export**: text cells beginning with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'` (CSV / formula injection). JSON exports are unchanged.
 - **DLP**: the `bearer_token` rule no longer redacts prose such as "the bearer of bad news"; the token must contain a digit, an inner `.` `_` `~` `+`, or be 16+ characters.
 - **Account merge and the vector index**: notes, rules and episodic entries are re-indexed for the surviving account (only journal entries were), so merged data is visible to semantic search without a restart. A failure to prune stale journal vectors at start-up is logged instead of swallowed.
-- **Event loop**: eight REST read handlers now run their SQLite query through `asyncio.to_thread`.
+- **Event loop**: eight REST read handlers and the remaining synchronous `dispatch_tool` branches (`record_interaction`, `get_developer_profile`, `get_agent_analytics`, `add_profile_note`, `remember_short_term`, `recall_episodic`, `run_local_script`) now run their SQLite work through `asyncio.to_thread`.
 - **Dependencies**: removed unused `sqlalchemy` and `aiosqlite`; `python-multipart` (needed by the OAuth token endpoint) is now declared explicitly.
 - **Ops / CI / docs**: docker-compose healthcheck probes the unauthenticated `/api/system/status` (it probed an authenticated route and never went healthy); CI runs `ruff format --check` and caches the ONNX model the tests actually download; `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` no longer describe SQLAlchemy persistence or unread `JFYI_DB_PATH` / `JFYI_DATA_DIR` settings.
 

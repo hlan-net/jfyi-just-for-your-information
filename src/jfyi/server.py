@@ -703,7 +703,9 @@ async def dispatch_tool(
         category = arguments.get("category")
         project_context = arguments.get("project_context")
         session_id = arguments.get("session_id")
-        rules = db.get_rules(user_id=user_id, category=category, project_context=project_context)
+        rules = await asyncio.to_thread(
+            db.get_rules, user_id=user_id, category=category, project_context=project_context
+        )
         if not rules:
             return [
                 TextContent(
@@ -752,7 +754,8 @@ async def dispatch_tool(
 
     if name == "record_interaction":
         session_id = arguments.get("session_id") or str(uuid.uuid4())
-        friction = analytics.record_interaction(
+        friction = await asyncio.to_thread(
+            analytics.record_interaction,
             user_id=user_id,
             agent_name=arguments["agent_name"],
             session_id=session_id,
@@ -774,7 +777,7 @@ async def dispatch_tool(
         ]
 
     if name == "get_agent_analytics":
-        profiles = analytics.get_agent_profiles(user_id=user_id)
+        profiles = await asyncio.to_thread(analytics.get_agent_profiles, user_id=user_id)
         if not profiles:
             return [
                 TextContent(
@@ -806,7 +809,8 @@ async def dispatch_tool(
         fired: list[str] = []
         if settings.dlp_enabled:
             note_text, fired = redact(note_text)
-        note_id = db.add_note(
+        note_id = await asyncio.to_thread(
+            db.add_note,
             user_id=user_id,
             text=note_text,
             category=arguments.get("category", "general"),
@@ -818,7 +822,8 @@ async def dispatch_tool(
 
     if name == "remember_short_term":
         memory = MemoryFacade(db)
-        memory.remember(
+        await asyncio.to_thread(
+            memory.remember,
             "short_term",
             user_id=user_id,
             session_id=arguments["session_id"],
@@ -836,7 +841,8 @@ async def dispatch_tool(
 
     if name == "recall_episodic":
         memory = MemoryFacade(db)
-        entries = memory.recall(
+        entries = await asyncio.to_thread(
+            memory.recall,
             "episodic",
             user_id=user_id,
             session_id=arguments["session_id"],
@@ -936,7 +942,7 @@ async def dispatch_tool(
                 )
             ]
 
-        artifact = db.artifact_get(user_id, arguments["artifact_id"])
+        artifact = await asyncio.to_thread(db.artifact_get, user_id, arguments["artifact_id"])
         if not artifact:
             return [TextContent(type="text", text="Artifact not found.")]
 
