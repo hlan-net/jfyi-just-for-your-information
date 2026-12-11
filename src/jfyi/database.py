@@ -38,10 +38,13 @@ class Database:
 
         Re-indexes every existing note into the `notes` collection and removes
         stale `rules` entries whose IDs match notes (those came from the
-        pre-v2.9 single `profile_rules` table). Curated rules, journal entries
-        and episodic memory are re-indexed from their tables too, so entries
-        whose owner changed (account merge) regain the right ``user_id``
-        metadata even if the post-merge reindex failed.
+        pre-v2.9 single `profile_rules` table). Curated rules and journal
+        entries are re-indexed from their tables too, so entries whose owner
+        changed (account merge) regain the right ``user_id`` metadata even if
+        the post-merge reindex failed. Episodic memory, the append-heavy
+        collection, is compared with the index first: only entries that are
+        missing or whose ``user_id`` / ``session_id`` metadata differs are
+        re-indexed, so an unchanged history is not re-embedded on every start.
 
         Safe to run on every startup: ChromaDB upsert is idempotent, and any
         IDs without a backing row are quietly ignored.
@@ -100,13 +103,7 @@ class Database:
                 self._journal_text(r["title"], r["content_md"]),
                 self._journal_vector_meta(dict(r)),
             )
-        for r in episodic_rows:
-            self._vs.add(
-                "episodic",
-                r["id"],
-                r["summary"] or "",
-                {"session_id": r["session_id"], "user_id": r["user_id"]},
-            )
+        self._reconcile_episodic_vectors(episodic_rows)
         try:
             live_journal_ids = {str(r["id"]) for r in journal_rows}
             stored = self._vs._col("journal").get(include=[])
@@ -115,6 +112,22 @@ class Database:
                 self._vs.delete("journal", ids=stale_ids)
         except Exception:
             logger.warning("Could not prune stale journal vector entries", exc_info=True)
+
+    def _reconcile_episodic_vectors(self, episodic_rows: list[sqlite3.Row]) -> None:
+        """Re-index the episodic rows whose vector entry is missing or has the wrong owner."""
+        try:
+            indexed = self._vs.metadata_by_id("episodic")
+        except Exception:
+            logger.warning(
+                "Could not read the episodic vector index; re-indexing every entry", exc_info=True
+            )
+            indexed = None
+        for r in episodic_rows:
+            meta = {"session_id": r["session_id"], "user_id": r["user_id"]}
+            current = indexed.get(r["id"]) if indexed is not None else None
+            if current is not None and all(current.get(k) == v for k, v in meta.items()):
+                continue
+            self._vs.add("episodic", r["id"], r["summary"] or "", meta)
 
     @contextmanager
     def _conn(self):
@@ -1044,7 +1057,8 @@ class Database:
             except Exception:
                 # The merge itself is committed; a stale index is repaired by
                 # the reconcile pass on the next start (_reconcile_vector_indexes
-                # re-upserts notes, rules, journal and episodic entries).
+                # re-upserts notes, rules and journal entries, and episodic entries
+                # whose indexed owner is wrong).
                 logger.exception("Vector reindex after account merge failed")
 
     def _reindex_user_vectors(self, user_id: int) -> None:

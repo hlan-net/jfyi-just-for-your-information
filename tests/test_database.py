@@ -605,9 +605,14 @@ class _RecordingVectorStore:
 
     def __init__(self):
         self.meta: dict[tuple[str, str], dict] = {}
+        self.added: list[tuple[str, str]] = []
 
     def add(self, collection, doc_id, text, metadata=None):
+        self.added.append((collection, doc_id))
         self.meta[(collection, doc_id)] = dict(metadata or {})
+
+    def metadata_by_id(self, collection):
+        return {i: dict(m) for (c, i), m in self.meta.items() if c == collection}
 
     def delete(self, collection, ids=None, where=None):
         for i in [ids] if isinstance(ids, str) else (ids or []):
@@ -654,6 +659,57 @@ def test_failed_merge_reindex_is_repaired_on_next_start(tmp_path, monkeypatch):
     assert vs.meta[("rules", str(rule_id))]["user_id"] == 1
     assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
     assert vs.meta[("episodic", episodic_id)]["session_id"] == "s1"
+
+
+def test_startup_does_not_reindex_unchanged_episodic_entries(tmp_path):
+    """An unchanged episodic history must not be re-embedded on every start."""
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "e.db", vector_store=vs)
+    d.create_user("a@example.com")
+    for i in range(3):
+        d.episodic_add("s1", 1, "summary", f"entry {i}")
+
+    vs.added.clear()
+    Database(tmp_path / "e.db", vector_store=vs)
+
+    assert [a for a in vs.added if a[0] == "episodic"] == []
+
+
+def test_startup_indexes_only_missing_or_misowned_episodic_entries(tmp_path):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "e.db", vector_store=vs)
+    d.create_user("a@example.com")
+    d.create_user("b@example.com")
+    ok = d.episodic_add("s1", 1, "summary", "already indexed")
+    missing = d.episodic_add("s1", 1, "summary", "lost from the index")
+    misowned = d.episodic_add("s2", 2, "summary", "indexed under the wrong owner")
+    del vs.meta[("episodic", missing)]
+    vs.meta[("episodic", misowned)]["user_id"] = 1
+
+    vs.added.clear()
+    Database(tmp_path / "e.db", vector_store=vs)
+
+    episodic_added = {i for c, i in vs.added if c == "episodic"}
+    assert episodic_added == {missing, misowned}
+    assert ok not in episodic_added
+    assert vs.meta[("episodic", missing)] == {"session_id": "s1", "user_id": 1}
+    assert vs.meta[("episodic", misowned)] == {"session_id": "s2", "user_id": 2}
+
+
+def test_startup_reindexes_all_episodic_entries_when_index_is_unreadable(tmp_path, monkeypatch):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "e.db", vector_store=vs)
+    d.create_user("a@example.com")
+    entry = d.episodic_add("s1", 1, "summary", "entry")
+
+    def unreadable(collection):
+        raise RuntimeError("vector store unavailable")
+
+    monkeypatch.setattr(vs, "metadata_by_id", unreadable)
+    vs.added.clear()
+    Database(tmp_path / "e.db", vector_store=vs)
+
+    assert ("episodic", entry) in vs.added
 
 
 def test_merge_accounts_keeps_admin_role(tmp_path):

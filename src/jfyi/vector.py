@@ -40,6 +40,12 @@ class VectorStore:
             metadatas=[metadata] if metadata else None,
         )
 
+    def metadata_by_id(self, collection: str) -> dict[str, dict[str, Any]]:
+        """Return every entry's metadata keyed by ID. Reads stored data; embeds nothing."""
+        got = self._col(collection).get(include=["metadatas"])
+        metadatas = got.get("metadatas") or [None] * len(got["ids"])
+        return {id_: dict(meta or {}) for id_, meta in zip(got["ids"], metadatas)}
+
     def query(
         self,
         collection: str,
