@@ -9,10 +9,22 @@ from __future__ import annotations
 import re
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("aws_access_key", re.compile(r"AKIA[0-9A-Z]{16}")),
-    ("github_pat", re.compile(r"ghp_[A-Za-z0-9]{36}")),
+    # AKIA = long-lived access key, ASIA = temporary (STS) access key.
+    ("aws_access_key", re.compile(r"A[KS]IA[0-9A-Z]{16}")),
+    # Classic tokens (ghp_ personal, gho_ OAuth, ghu_/ghs_ app, ghr_ refresh)
+    # and fine-grained personal access tokens (github_pat_…).
+    (
+        "github_pat",
+        re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}"),
+    ),
     ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9\-_]{20,}")),
-    ("openai_key", re.compile(r"sk-[A-Za-z0-9]{20,}")),
+    # Legacy keys are sk-<alnum>; project / service-account / admin keys carry a
+    # prefix and may contain '-' and '_'. The word boundary keeps the wider
+    # character class from matching hyphenated prose ("task-management-…").
+    (
+        "openai_key",
+        re.compile(r"sk-[A-Za-z0-9]{20,}|\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}"),
+    ),
     ("bearer_token", re.compile(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)),
     (
         "jwt",

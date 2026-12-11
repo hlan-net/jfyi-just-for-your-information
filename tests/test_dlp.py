@@ -12,6 +12,15 @@ from jfyi.dlp import redact
         ("github_pat", "token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij"),
         ("anthropic_key", "api_key = sk-ant-api03-abc123def456ghi789-longkey"),
         ("openai_key", "OPENAI_API_KEY=sk-aBcDeFgHiJkLmNoPqRsT"),
+        ("aws_access_key", "temporary creds ASIAIOSFODNN7EXAMPLE from STS"),
+        ("github_pat", "oauth token gho_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij"),
+        ("github_pat", "app token ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij"),
+        (
+            "github_pat",
+            "fine-grained github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyzABCDEFGHIJKLMNOP",
+        ),
+        ("openai_key", "OPENAI_API_KEY=sk-proj-aBcD_eFgH-iJkLmNoPqRsTuVwXyZ0123456789"),
+        ("openai_key", "key sk-svcacct-aBcD_eFgH-iJkLmNoPqRsTuVwXyZ0123456789"),
         ("bearer_token", "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
         (
             "private_key_pem",
@@ -30,6 +39,13 @@ def test_redacts_known_pattern(rule_name: str, text: str) -> None:
 
 def test_clean_text_unchanged() -> None:
     text = "The quick brown fox jumps over the lazy dog."
+    redacted, fired = redact(text)
+    assert redacted == text
+    assert fired == []
+
+
+def test_hyphenated_prose_is_not_mistaken_for_a_key() -> None:
+    text = "see the task-management-system-design-document-v2 and risk-proj-alpha notes"
     redacted, fired = redact(text)
     assert redacted == text
     assert fired == []
