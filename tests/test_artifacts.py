@@ -212,3 +212,17 @@ async def test_run_local_script_timeout(db, analytics):
         user_id=1,
     )
     assert "timed out" in result[0].text.lower()
+
+
+def test_delete_user_removes_artifact_files(db):
+    """Artifact rows cascade with the user; the content on disk must go too."""
+    other = db.create_user("other@example.com")
+    mine = db.artifact_store(user_id=other, content="secret log", artifact_type="log")
+    kept = db.artifact_store(user_id=1, content="keep me", artifact_type="log")
+    assert Path(mine["path"]).exists()
+
+    assert db.delete_user(other)
+
+    assert not Path(mine["path"]).exists()
+    assert Path(kept["path"]).exists()
+    assert db.artifact_get(1, kept["id"]) is not None

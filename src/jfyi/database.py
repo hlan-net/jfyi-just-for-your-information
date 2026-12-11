@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -14,6 +15,8 @@ from .prompt import sanitize_rule
 
 if TYPE_CHECKING:
     from .vector import VectorStore
+
+logger = logging.getLogger(__name__)
 
 
 class Database:
@@ -883,8 +886,23 @@ class Database:
             for col in ("notes", "rules", "journal", "episodic"):
                 self._vs.delete(col, where={"user_id": user_id})
         with self._conn() as conn:
+            # Artifact rows go with the user (ON DELETE CASCADE); their content
+            # lives on disk and would otherwise be orphaned there for good.
+            artifact_paths = [
+                r["path"]
+                for r in conn.execute(
+                    "SELECT path FROM artifacts WHERE user_id=?", (user_id,)
+                ).fetchall()
+            ]
             cur = conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted:
+            for path in artifact_paths:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Could not remove artifact file %s", path, exc_info=True)
+        return deleted
 
     def update_user_admin(self, user_id: int, is_admin: bool) -> bool:
         with self._conn() as conn:
@@ -2009,6 +2027,9 @@ class Database:
         expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
         entry_id = str(uuid.uuid4())
         with self._conn() as conn:
+            # Expired rows are otherwise only removed when their exact key is
+            # read again, so abandoned sessions would accumulate forever.
+            conn.execute("DELETE FROM short_term_memory WHERE expires_at <= ?", (now.isoformat(),))
             conn.execute(
                 "INSERT OR REPLACE INTO short_term_memory"
                 " (id, session_id, user_id, key, value, expires_at, created_at)"
