@@ -115,9 +115,12 @@ def test_unknown_challenge_method_rejected(client):
     assert resp.status_code == 400
 
 
-@pytest.mark.parametrize("challenge", ["", " ", "\t \n"])
+MALFORMED_PKCE_VALUES = ["", " ", "\t \n", "a", "a" * 42, "a" * 129, "a" * 42 + "+", "a" * 42 + " "]
+
+
+@pytest.mark.parametrize("challenge", MALFORMED_PKCE_VALUES)
 @pytest.mark.parametrize("method", [None, "S256", "plain"])
-def test_authorize_rejects_empty_or_blank_challenge(client, challenge, method):
+def test_authorize_rejects_malformed_challenge(client, challenge, method):
     params = {"client_id": "cli", "redirect_uri": REDIRECT, "state": "xyz"}
     params["code_challenge"] = challenge
     if method is not None:
@@ -144,6 +147,18 @@ def test_authorize_without_challenge_still_binds_redirect_uri(client):
 def test_stored_empty_or_blank_challenge_never_verifies(challenge, method, verifier):
     code_data = {"code_challenge": challenge, "code_challenge_method": method}
     assert web_app._pkce_verified(code_data, verifier) is False
+
+
+@pytest.mark.parametrize("value", MALFORMED_PKCE_VALUES)
+def test_malformed_challenge_or_verifier_never_verifies(value):
+    """Both sides must have the RFC 7636 syntax, even when they are equal."""
+    assert web_app._pkce_verified({"code_challenge": value}, value) is False
+    assert web_app._pkce_verified({"code_challenge": VERIFIER}, value) is False
+
+
+@pytest.mark.parametrize("value", ["a" * 43, "a" * 128, "Az09-._~" + "b" * 35])
+def test_well_formed_plain_challenge_verifies(value):
+    assert web_app._pkce_verified({"code_challenge": value}, value) is True
 
 
 def test_no_stored_challenge_needs_no_verifier():

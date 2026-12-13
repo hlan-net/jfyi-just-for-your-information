@@ -1423,6 +1423,13 @@ def _register_export_api(app: FastAPI) -> None:
 OAUTH_CODE_TTL_SECONDS = 600
 # What POST /mcp/oauth/token reports as expires_in — must match the issued JWT's lifetime.
 MCP_TOKEN_TTL_DAYS = 365
+# RFC 7636 §4.1/§4.2: code_verifier and code_challenge are 43–128 unreserved characters.
+_PKCE_VALUE_RE = re.compile(r"[A-Za-z0-9\-._~]{43,128}")
+
+
+def _pkce_value_ok(value: Any) -> bool:
+    """True when ``value`` has the RFC 7636 code_verifier / code_challenge syntax."""
+    return isinstance(value, str) and _PKCE_VALUE_RE.fullmatch(value) is not None
 
 
 def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
@@ -1431,7 +1438,8 @@ def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
     A code issued without a challenge has nothing to verify. Once a challenge was
     sent, the verifier is mandatory — otherwise an intercepted code could be
     redeemed by anyone, since MCP clients are public (no client secret). A
-    stored challenge that is empty or blank never verifies.
+    challenge or verifier outside the RFC 7636 syntax (43–128 unreserved
+    characters) never verifies.
     """
     import base64
     import hashlib
@@ -1440,9 +1448,7 @@ def _pkce_verified(code_data: dict[str, Any], code_verifier: Any) -> bool:
     challenge = code_data.get("code_challenge")
     if challenge is None:
         return True
-    if not isinstance(challenge, str) or not challenge.strip():
-        return False
-    if not isinstance(code_verifier, str) or not code_verifier:
+    if not _pkce_value_ok(challenge) or not _pkce_value_ok(code_verifier):
         return False
     method = code_data.get("code_challenge_method") or "plain"
     if method == "S256":
@@ -1553,13 +1559,13 @@ def _register_oauth_server_api(app: FastAPI) -> None:
                 },
             )
 
-        # PKCE is optional, but a code_challenge that is sent must carry a value.
-        if code_challenge is not None and not code_challenge.strip():
+        # PKCE is optional, but a code_challenge that is sent must be well-formed.
+        if code_challenge is not None and not _pkce_value_ok(code_challenge):
             return JSONResponse(
                 status_code=400,
                 content={
                     "error": "invalid_request",
-                    "error_description": "code_challenge must not be empty",
+                    "error_description": "code_challenge must be 43-128 unreserved characters",
                 },
             )
 
