@@ -365,3 +365,19 @@ def test_export_agents_md_requires_auth(ctx):
     c = TestClient(app)
     resp = c.get("/api/export/agents-md")
     assert resp.status_code == 401
+
+
+def test_rows_to_csv_neutralises_formula_cells():
+    rows = [
+        {"id": 1, "text": '=HYPERLINK("http://evil","x")', "score": -1.5},
+        {"id": 2, "text": "- prefer small commits", "score": 2},
+        {"id": 3, "text": "@SUM(A1)", "score": 0},
+        {"id": 4, "text": "plain = text", "score": 0},
+    ]
+    out = list(csv.DictReader(io.StringIO(rows_to_csv(rows, ["id", "text", "score"]))))
+    assert out[0]["text"].startswith("'=HYPERLINK")
+    assert out[1]["text"] == "'- prefer small commits"
+    assert out[2]["text"] == "'@SUM(A1)"
+    assert out[3]["text"] == "plain = text"
+    # Numbers are not text: a negative value stays a number.
+    assert out[0]["score"] == "-1.5"

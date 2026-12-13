@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,8 @@ from .llm import create_llm_client
 from .memory import MemoryFacade
 from .prompt import count_tokens, render_read_only_block, trim_rules_to_budget
 from .serializer import PayloadSerializer
+
+logger = logging.getLogger(__name__)
 
 _serializer = PayloadSerializer()
 
@@ -386,6 +389,24 @@ _TOOL_CATALOGUE: dict[str, dict[str, Any]] = {
     },
 }
 
+
+def _tool_enabled(name: str) -> bool:
+    """Whether a catalogue tool is switched on in the current settings.
+
+    Reads ``config.settings`` at call time so a replaced settings object is honoured.
+    """
+    if name == "run_local_script":
+        from . import config
+
+        return config.settings.local_scripts_enabled
+    return True
+
+
+def _visible_catalogue() -> dict[str, dict[str, Any]]:
+    """The catalogue minus tools switched off on this server."""
+    return {n: info for n, info in _TOOL_CATALOGUE.items() if _tool_enabled(n)}
+
+
 _DISCOVER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -477,7 +498,9 @@ async def _handle_warm_agent(
             brief = response.text.strip()
             return [TextContent(type="text", text=f"Developer Vibe Brief:\n{brief}")]
         except Exception:
-            pass  # fall through to summary-based fallback
+            # Fall through to the summary-based fallback, but leave a trace:
+            # a misconfigured endpoint is otherwise invisible to the operator.
+            logger.warning("warm_agent: LLM synthesis failed; using fallback", exc_info=True)
 
     # No endpoint configured or LLM failure — join representative summaries
     agent_name = arguments.get("agent_name", "agent")
@@ -632,15 +655,30 @@ async def dispatch_tool(
             # Proxy-execute the named tool
             if tool_name not in _TOOL_CATALOGUE:
                 return [TextContent(type="text", text=f"Unknown tool: {tool_name}")]
+            # The MCP handler only validates the router's own schema, so the
+            # proxied tool's arguments are checked here. Without this a missing
+            # required field surfaces as a bare KeyError ("'session_id'").
+            try:
+                jsonschema.validate(
+                    instance=invoke_args, schema=_TOOL_CATALOGUE[tool_name]["inputSchema"]
+                )
+            except jsonschema.ValidationError as exc:
+                return [
+                    TextContent(
+                        type="text",
+                        text=f"Input validation error for {tool_name}: {exc.message}",
+                    )
+                ]
             return await dispatch_tool(
                 tool_name, invoke_args, db, analytics, user_id=user_id, retriever=retriever
             )
 
         if tool_name:
             # Return full schema for a specific tool
-            info = _TOOL_CATALOGUE.get(tool_name)
+            visible = _visible_catalogue()
+            info = visible.get(tool_name)
             if not info:
-                names = ", ".join(_TOOL_CATALOGUE)
+                names = ", ".join(visible)
                 return [
                     TextContent(type="text", text=f"Unknown tool '{tool_name}'. Available: {names}")
                 ]
@@ -652,25 +690,27 @@ async def dispatch_tool(
             ]
             return [TextContent(type="text", text="\n".join(lines))]
 
-        # Return compact catalogue, optionally filtered by semantic query
+        # Return compact catalogue, optionally filtered by semantic query.
+        # Tools switched off on this server are left out of the listing.
+        visible = _visible_catalogue()
         if retriever and query:
             # Run CPU-bound embedding + retrieval off the event loop
             relevant = await asyncio.to_thread(retriever.retrieve, query)
-            always_on = [n for n, i in _TOOL_CATALOGUE.items() if i["always_on"]]
+            always_on = [n for n, i in visible.items() if i["always_on"]]
             # Preserve relevance ranking: retrieved first, then always-on
             seen: set[str] = set()
             ordered: list[str] = []
             for n in relevant + always_on:
-                if n in _TOOL_CATALOGUE and n not in seen:
+                if n in visible and n not in seen:
                     ordered.append(n)
                     seen.add(n)
-            catalogue_items = [(n, _TOOL_CATALOGUE[n]) for n in ordered]
+            catalogue_items = [(n, visible[n]) for n in ordered]
         else:
-            catalogue_items = list(_TOOL_CATALOGUE.items())
+            catalogue_items = list(visible.items())
 
         lines = [
             "JFYI capabilities — call discover_tools(tool_name='X') for full schema, "
-            "or discover_tools(tool_name='X', arguments={{...}}) to invoke:\n"
+            "or discover_tools(tool_name='X', arguments={...}) to invoke:\n"
         ]
         for tname, info in catalogue_items:
             tag = " [always-on]" if info["always_on"] else ""
@@ -684,7 +724,9 @@ async def dispatch_tool(
         category = arguments.get("category")
         project_context = arguments.get("project_context")
         session_id = arguments.get("session_id")
-        rules = db.get_rules(user_id=user_id, category=category, project_context=project_context)
+        rules = await asyncio.to_thread(
+            db.get_rules, user_id=user_id, category=category, project_context=project_context
+        )
         if not rules:
             return [
                 TextContent(
@@ -733,7 +775,8 @@ async def dispatch_tool(
 
     if name == "record_interaction":
         session_id = arguments.get("session_id") or str(uuid.uuid4())
-        friction = analytics.record_interaction(
+        friction = await asyncio.to_thread(
+            analytics.record_interaction,
             user_id=user_id,
             agent_name=arguments["agent_name"],
             session_id=session_id,
@@ -755,7 +798,7 @@ async def dispatch_tool(
         ]
 
     if name == "get_agent_analytics":
-        profiles = analytics.get_agent_profiles(user_id=user_id)
+        profiles = await asyncio.to_thread(analytics.get_agent_profiles, user_id=user_id)
         if not profiles:
             return [
                 TextContent(
@@ -787,7 +830,8 @@ async def dispatch_tool(
         fired: list[str] = []
         if settings.dlp_enabled:
             note_text, fired = redact(note_text)
-        note_id = db.add_note(
+        note_id = await asyncio.to_thread(
+            db.add_note,
             user_id=user_id,
             text=note_text,
             category=arguments.get("category", "general"),
@@ -799,7 +843,8 @@ async def dispatch_tool(
 
     if name == "remember_short_term":
         memory = MemoryFacade(db)
-        memory.remember(
+        await asyncio.to_thread(
+            memory.remember,
             "short_term",
             user_id=user_id,
             session_id=arguments["session_id"],
@@ -817,7 +862,8 @@ async def dispatch_tool(
 
     if name == "recall_episodic":
         memory = MemoryFacade(db)
-        entries = memory.recall(
+        entries = await asyncio.to_thread(
+            memory.recall,
             "episodic",
             user_id=user_id,
             session_id=arguments["session_id"],
@@ -901,9 +947,22 @@ async def dispatch_tool(
 
     if name == "run_local_script":
         import os
+        import signal
         import tempfile
 
-        artifact = db.artifact_get(user_id, arguments["artifact_id"])
+        if not _tool_enabled("run_local_script"):
+            return [
+                TextContent(
+                    type="text",
+                    text=(
+                        "run_local_script is disabled on this server. It is off by default "
+                        "unless JFYI_SINGLE_USER_MODE=true; set JFYI_ENABLE_LOCAL_SCRIPTS=true "
+                        "to turn it on."
+                    ),
+                )
+            ]
+
+        artifact = await asyncio.to_thread(db.artifact_get, user_id, arguments["artifact_id"])
         if not artifact:
             return [TextContent(type="text", text="Artifact not found.")]
 
@@ -921,20 +980,32 @@ async def dispatch_tool(
             # Minimal env: only PATH so the subprocess can find python3 but inherits
             # no secrets (API keys, tokens) from the parent process environment.
             safe_env = {"PATH": os.environ.get("PATH", "/usr/bin:/usr/local/bin")}
+            # -I (isolated mode): the script's directory (/tmp, world-writable) is
+            # not put on sys.path, so a planted /tmp/json.py cannot hijack an
+            # import, and PYTHON* variables and the user site are ignored.
+            # start_new_session: the script gets its own process group, so a
+            # timeout also kills any children it spawned.
             proc = await asyncio.create_subprocess_exec(
                 "python3",
+                "-I",
                 script_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=safe_env,
+                start_new_session=True,
             )
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
             except TimeoutError:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
                 await proc.communicate()
                 return [TextContent(type="text", text="Script timed out after 10 seconds.")]
-            output = stdout.decode() or stderr.decode() or "(no output)"
+            output = (
+                stdout.decode(errors="replace") or stderr.decode(errors="replace") or "(no output)"
+            )
             lines = output.splitlines()
             if len(lines) > 50:
                 lines = lines[:50] + [f"... ({len(lines) - 50} lines truncated)"]
@@ -970,7 +1041,7 @@ def build_mcp_server(
                 description=info["description"],
                 inputSchema=info["inputSchema"],
             )
-            for tname, info in _TOOL_CATALOGUE.items()
+            for tname, info in _visible_catalogue().items()
             if info["always_on"]
         ]
         return types.ListToolsResult(

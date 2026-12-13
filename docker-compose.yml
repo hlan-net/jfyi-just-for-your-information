@@ -14,9 +14,14 @@ services:
       JFYI_DB_PATH: /data/jfyi.db
       JFYI_MCP_PORT: "8080"
       JFYI_SENTENCE_TRANSFORMERS_HOME: /data/models
+      # run_local_script is off by default unless JFYI_SINGLE_USER_MODE=true;
+      # set JFYI_ENABLE_LOCAL_SCRIPTS: "true" to opt in.
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/profile/rules')"]
+      # Must be an unauthenticated endpoint (same one the Dockerfile HEALTHCHECK
+      # uses): /api/profile/rules answers 401 without a session, which urlopen
+      # raises on, so the container was reported unhealthy forever.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/system/status')"]
       interval: 30s
       timeout: 5s
       retries: 3

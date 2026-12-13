@@ -45,7 +45,7 @@ def test_migration_v16_creates_journal_table(tmp_path):
     db_path = tmp_path / "j.db"
     Database(db_path)
     conn = sqlite3.connect(db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == Database.SCHEMA_VERSION
     cols = {r[1] for r in conn.execute("PRAGMA table_info(journal_entries)").fetchall()}
     conn.close()
     assert {"user_id", "entry_date", "title", "content_md", "entry_type", "source"} <= cols
@@ -70,7 +70,7 @@ def test_migration_v15_to_v16_preserves_data(tmp_path):
     # Reopen with Database to run v16 migration
     db2 = Database(db_path)
     conn2 = sqlite3.connect(db_path)
-    assert conn2.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert conn2.execute("PRAGMA user_version").fetchone()[0] == Database.SCHEMA_VERSION
     cols = {r[1] for r in conn2.execute("PRAGMA table_info(journal_entries)").fetchall()}
     conn2.close()
     assert {"user_id", "entry_date", "title", "content_md", "entry_type", "source"} <= cols

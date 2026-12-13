@@ -80,13 +80,15 @@ class AnalyticsEngine:
         # Factor 2: latency (fast correction = high friction)
         if was_corrected and correction_latency_s is not None:
             max_window_s = correction_window_minutes * 60
-            latency_factor = max(0.0, 1.0 - (correction_latency_s / max_window_s))
+            # Clamp both ends: a negative latency (client clock skew) would
+            # otherwise push the factor — and the score — above 1.0.
+            latency_factor = min(1.0, max(0.0, 1.0 - (correction_latency_s / max_window_s)))
         else:
             latency_factor = 0.0
         factors["latency_penalty"] = latency_factor
 
         # Factor 3: edit volume (capped at 10 edits)
-        edit_factor = min(1.0, num_edits / 10.0)
+        edit_factor = max(0.0, min(1.0, num_edits / 10.0))
         factors["edit_volume"] = edit_factor
 
         score = 0.5 * correction_factor + 0.3 * latency_factor + 0.2 * edit_factor

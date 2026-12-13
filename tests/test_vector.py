@@ -209,6 +209,36 @@ def test_reconcile_vector_indexes_strands_old_rule_entries(tmp_path):
     assert str(note_id) not in vs.query("rules", "stale text")
 
 
+def test_restart_does_not_re_embed_unchanged_episodic_entries(tmp_path, monkeypatch):
+    """Against a real ChromaDB: a restart with nothing to repair upserts no episodic entry."""
+    chroma_path = str(tmp_path / "chroma")
+    db = Database(
+        tmp_path / "test.db", vector_store=VectorStore(chromadb.PersistentClient(chroma_path))
+    )
+    db.create_user("user@example.com")
+    db.create_user("other@example.com")
+    ids = [db.episodic_add("s1", 1, "summary", f"worked on feature {i}") for i in range(3)]
+
+    upserts: list[tuple[str, str]] = []
+    real_add = VectorStore.add
+
+    def recording_add(self, collection, id, text, metadata=None):
+        upserts.append((collection, id))
+        real_add(self, collection, id, text, metadata)
+
+    monkeypatch.setattr(VectorStore, "add", recording_add)
+    vs = VectorStore(chromadb.PersistentClient(chroma_path))
+    Database(tmp_path / "test.db", vector_store=vs)
+    assert [u for u in upserts if u[0] == "episodic"] == []
+
+    # A stale owner in the index is still repaired, and only that entry is re-indexed.
+    vs._col("episodic").update(ids=[ids[0]], metadatas=[{"session_id": "s1", "user_id": 2}])
+    upserts.clear()
+    Database(tmp_path / "test.db", vector_store=vs)
+    assert [u for u in upserts if u[0] == "episodic"] == [("episodic", ids[0])]
+    assert vs.metadata_by_id("episodic")[ids[0]]["user_id"] == 1
+
+
 def test_episodic_get_semantic_returns_relevant_first(db_vs):
     db, vs = db_vs
     db.episodic_add("s1", 1, "interaction_summary", "struggled with async/await patterns")
