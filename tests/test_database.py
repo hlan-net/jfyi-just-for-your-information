@@ -617,6 +617,10 @@ class _RecordingVectorStore:
     def delete(self, collection, ids=None, where=None):
         for i in [ids] if isinstance(ids, str) else (ids or []):
             self.meta.pop((collection, i), None)
+        if where:
+            for key in [k for k, m in self.meta.items() if k[0] == collection]:
+                if all(self.meta[key].get(f) == v for f, v in where.items()):
+                    del self.meta[key]
 
 
 def test_merge_accounts_reassigns_every_vector_collection(tmp_path):
@@ -634,6 +638,24 @@ def test_merge_accounts_reassigns_every_vector_collection(tmp_path):
     assert vs.meta[("notes", str(note_id))]["user_id"] == 1
     assert vs.meta[("rules", str(rule_id))]["user_id"] == 1
     assert vs.meta[("episodic", episodic_id)]["user_id"] == 1
+
+
+def test_merge_accounts_drops_vector_entries_left_under_the_removed_account(tmp_path):
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "merge.db", vector_store=vs)
+    d.create_user("admin@example.com")
+    d.create_user("second@example.com")
+    kept_id = d.add_note(1, "likes tests", "style", 0.8, "manual")
+    moved_id = d.add_note(2, "prefers small diffs", "style", 0.8, "manual")
+    # Entries of the removed account with no surviving row behind them.
+    for collection in ("notes", "rules", "episodic", "journal"):
+        vs.add(collection, "gone", "text", {"user_id": 2})
+
+    d.merge_accounts(2, 1)
+
+    assert not [k for k, m in vs.meta.items() if m.get("user_id") == 2]
+    assert vs.meta[("notes", str(kept_id))]["user_id"] == 1
+    assert vs.meta[("notes", str(moved_id))]["user_id"] == 1
 
 
 def test_failed_merge_reindex_is_repaired_on_next_start(tmp_path, monkeypatch):

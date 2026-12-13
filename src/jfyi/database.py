@@ -1070,6 +1070,10 @@ class Database:
         if self._vs:
             try:
                 self._reindex_user_vectors(target_user_id)
+                # Every surviving row now carries the target's user_id; whatever
+                # is still filed under the removed account has no row behind it.
+                for collection in ("notes", "rules", "episodic", "journal"):
+                    self._vs.delete(collection, where={"user_id": source_user_id})
             except Exception:
                 # The merge itself is committed; a stale index is repaired by
                 # the reconcile pass on the next start (_reconcile_vector_indexes
