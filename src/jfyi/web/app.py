@@ -1535,6 +1535,10 @@ def _register_oauth_server_api(app: FastAPI) -> None:
             if payload:
                 user_id = payload.get("user_id")
 
+        # A session only counts while its account exists; otherwise sign in again.
+        if user_id and not await asyncio.to_thread(request.app.state.db.get_user_by_id, user_id):
+            user_id = None
+
         if not user_id:
             auth_url = str(request.url)
             response = RedirectResponse(url="/")

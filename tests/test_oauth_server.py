@@ -220,6 +220,17 @@ def test_unauthenticated_authorize_redirects_to_login(client):
     assert "httponly" in set_cookie.lower()
 
 
+def test_authorize_with_session_for_missing_account_redirects_to_login(client):
+    client.app.state.db.delete_user(1)
+    resp = client.get(
+        "/mcp/oauth/authorize",
+        params={"client_id": "cli", "redirect_uri": REDIRECT, "state": "s"},
+    )
+    assert resp.status_code == 307
+    assert resp.headers["location"] == "/"
+    assert "oauth_next" in resp.headers.get("set-cookie", "")
+
+
 # ── redirect_uri at the token endpoint (RFC 6749 §4.1.3) ───────────────────────
 
 
