@@ -683,6 +683,26 @@ def test_failed_merge_reindex_is_repaired_on_next_start(tmp_path, monkeypatch):
     assert vs.meta[("episodic", episodic_id)]["session_id"] == "s1"
 
 
+def test_startup_removes_vector_entries_without_a_backing_row(tmp_path):
+    """The start-up reconcile drops index entries whose row no longer exists."""
+    vs = _RecordingVectorStore()
+    d = Database(tmp_path / "prune.db", vector_store=vs)
+    d.create_user("a@example.com")
+    note_id = d.add_note(1, "prefers small diffs", "style", 0.8, "manual")
+    rule_id = d.add_rule(1, "Keep diffs small", category="style")
+    episodic_id = d.episodic_add("s1", 1, "summary", "worked on the merge flow")
+    for collection in ("notes", "rules", "episodic", "journal"):
+        vs.add(collection, "999999", "left over", {"user_id": 2})
+
+    Database(tmp_path / "prune.db", vector_store=vs)
+
+    for collection in ("notes", "rules", "episodic", "journal"):
+        assert (collection, "999999") not in vs.meta
+    assert ("notes", str(note_id)) in vs.meta
+    assert ("rules", str(rule_id)) in vs.meta
+    assert ("episodic", episodic_id) in vs.meta
+
+
 def test_startup_does_not_reindex_unchanged_episodic_entries(tmp_path):
     """An unchanged episodic history must not be re-embedded on every start."""
     vs = _RecordingVectorStore()

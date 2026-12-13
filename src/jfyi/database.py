@@ -46,8 +46,8 @@ class Database:
         missing or whose ``user_id`` / ``session_id`` metadata differs are
         re-indexed, so an unchanged history is not re-embedded on every start.
 
-        Safe to run on every startup: ChromaDB upsert is idempotent, and any
-        IDs without a backing row are quietly ignored.
+        Safe to run on every startup: ChromaDB upsert is idempotent, and
+        entries whose ID has no backing row are removed from each collection.
         """
         if not self._vs:
             return
@@ -104,14 +104,21 @@ class Database:
                 self._journal_vector_meta(dict(r)),
             )
         self._reconcile_episodic_vectors([dict(r) for r in episodic_rows])
+        # Entries without a backing row (left behind when an earlier index
+        # update did not complete) are removed from every collection.
+        self._prune_vectors_without_rows("notes", {str(r["id"]) for r in note_rows})
+        self._prune_vectors_without_rows("rules", {str(r["id"]) for r in rule_rows})
+        self._prune_vectors_without_rows("journal", {str(r["id"]) for r in journal_rows})
+        self._prune_vectors_without_rows("episodic", {str(r["id"]) for r in episodic_rows})
+
+    def _prune_vectors_without_rows(self, collection: str, live_ids: set[str]) -> None:
+        """Delete the entries of ``collection`` whose ID has no row in the database."""
         try:
-            live_journal_ids = {str(r["id"]) for r in journal_rows}
-            stored = self._vs._col("journal").get(include=[])
-            stale_ids = [id_ for id_ in stored.get("ids", []) if id_ not in live_journal_ids]
+            stale_ids = [i for i in self._vs.metadata_by_id(collection) if i not in live_ids]
             if stale_ids:
-                self._vs.delete("journal", ids=stale_ids)
+                self._vs.delete(collection, ids=stale_ids)
         except Exception:
-            logger.warning("Could not prune stale journal vector entries", exc_info=True)
+            logger.warning("Could not prune stale %s vector entries", collection, exc_info=True)
 
     def _reconcile_episodic_vectors(self, episodic_rows: list[dict[str, Any]]) -> None:
         """Re-index the episodic rows whose vector entry is missing or has the wrong owner."""
@@ -1078,7 +1085,7 @@ class Database:
                 # The merge itself is committed; a stale index is repaired by
                 # the reconcile pass on the next start (_reconcile_vector_indexes
                 # re-upserts notes, rules and journal entries, and episodic entries
-                # whose indexed owner is wrong).
+                # whose indexed owner is wrong, and removes entries without a row).
                 logger.exception("Vector reindex after account merge failed")
 
     def _reindex_user_vectors(self, user_id: int) -> None:
