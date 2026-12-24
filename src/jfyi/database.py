@@ -35,8 +35,10 @@ def same_project(a: str, b: str) -> bool:
     ``https://github.com/acme/jfyi.git`` but two different owners do not match.
     """
     pa, pb = _project_path(a), _project_path(b)
-    n = min(len(pa), len(pb))
-    return n > 0 and pa[-n:] == pb[-n:]
+    if not pa or not pb:
+        return False
+    # zip stops at the shorter path, so this compares the segments both have.
+    return all(x == y for x, y in zip(reversed(pa), reversed(pb), strict=False))
 
 
 def _in_project_scope(rule: sqlite3.Row, project_context: str | None) -> bool:
