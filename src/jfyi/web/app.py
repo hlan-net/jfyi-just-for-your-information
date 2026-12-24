@@ -66,7 +66,7 @@ class SynthesizeRequest(BaseModel):
 class SynthesizedNoteItem(BaseModel):
     text: str
     category: str = "general"
-    confidence: float = 0.9
+    confidence: Confidence = 0.9
     source_note_ids: list[int] = []
 
 
@@ -87,6 +87,11 @@ class NoteUpdate(BaseModel):
     category: str
     confidence: Confidence
     agent_name: str | None = None
+
+
+class NotesDismiss(BaseModel):
+    note_ids: list[int]
+    dismissed: bool = True
 
 
 class RuleCreate(BaseModel):
@@ -697,6 +702,16 @@ def _register_profile_api(app: FastAPI) -> None:
         if not ok:
             raise HTTPException(status_code=404, detail="Note not found")
 
+    @app.post("/api/profile/notes/dismiss")
+    async def dismiss_notes(
+        body: NotesDismiss, current_user: CurrentUser, db: DBDep
+    ) -> dict[str, Any]:
+        """Set notes aside without deleting them; ``dismissed: false`` restores them."""
+        updated = await asyncio.to_thread(
+            db.set_notes_dismissed, current_user["id"], body.note_ids, body.dismissed
+        )
+        return {"updated": updated}
+
     # ── Rules (curated constitution tier) ─────────────────────────────────────
     @app.get("/api/profile/rules")
     async def get_rules(
@@ -885,10 +900,16 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 api_key=cfg["api_key"],
                 base_url=cfg["base_url"],
             )
+        existing_rules = await asyncio.to_thread(db.get_rules, current_user["id"])
         try:
-            synthesized = await synthesizer.synthesize(notes, priorities)
+            synthesized = await synthesizer.synthesize(notes, priorities, existing_rules)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Synthesis failed: {exc}") from exc
+        # The model may repeat an existing rule anyway; the preview flags it.
+        for item in synthesized:
+            item["warnings"] = await asyncio.to_thread(
+                db.validate_rule_candidate, current_user["id"], item["text"]
+            )
 
         return {"synthesized": synthesized, "source_count": len(notes)}
 
@@ -916,6 +937,7 @@ def _register_synthesis_api(app: FastAPI) -> None:
                     text=rule_text,
                     category=item.category,
                     source_note_ids=per_rule_ids if per_rule_ids else body.source_note_ids,
+                    confidence=item.confidence,
                 )
                 added_count += 1
             return added_count

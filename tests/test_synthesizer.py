@@ -218,3 +218,13 @@ def db(tmp_path):
     d = Database(tmp_path / "test.db")
     d.create_user("user@example.com")
     return d
+
+
+@pytest.mark.parametrize("raw", ["[]", "```json\n[]\n```", "Nothing new: [ ]"])
+def test_parse_response_accepts_empty_result(raw):
+    assert _parse_response(raw) == []
+
+
+def test_parse_response_clamps_confidence():
+    result = _parse_response('[{"text": "a", "confidence": 1.7}, {"text": "b", "confidence": -1}]')
+    assert [r["confidence"] for r in result] == [1.0, 0.0]

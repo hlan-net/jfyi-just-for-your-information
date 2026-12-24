@@ -23,7 +23,7 @@ class Database:
     """SQLite database manager for JFYI persistent state."""
 
     # PRAGMA user_version after all migrations have run.
-    SCHEMA_VERSION = 17
+    SCHEMA_VERSION = 18
 
     def __init__(self, db_path: Path, vector_store: VectorStore | None = None) -> None:
         self.db_path = db_path
@@ -627,6 +627,22 @@ class Database:
                 conn.rollback()
                 raise
 
+        if version < 18:
+            # Inbox status: a note the developer has reviewed and set aside.
+            # "Used" is not stored — rule_note_links already says so. Column and
+            # version bump commit together, so an interrupted start-up retries.
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(profile_notes)")}
+                if "dismissed_at" not in columns:
+                    conn.execute("ALTER TABLE profile_notes ADD COLUMN dismissed_at TEXT")
+                conn.execute("PRAGMA user_version = 18")
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
     def _run_migrations(self) -> None:
         """Apply forward-only, idempotent schema migrations tracked by PRAGMA user_version."""
         with self._conn() as conn:
@@ -1191,19 +1207,48 @@ class Database:
         return note_id
 
     def get_notes(self, user_id: int, category: str | None = None) -> list[dict[str, Any]]:
+        """Return a user's notes with their inbox status.
+
+        ``rule_count`` is the number of active rules citing the note. ``status``
+        is "dismissed" when the developer set the note aside, else "used" when at
+        least one active rule cites it, else "new". Deleting the last citing rule
+        therefore puts the note back in the inbox.
+        """
+        params: list[Any] = [user_id]
+        category_clause = ""
+        if category:
+            category_clause = " AND n.category = ?"
+            params.append(category)
         with self._conn() as conn:
-            if category:
-                rows = conn.execute(
-                    "SELECT * FROM profile_notes WHERE user_id = ? AND category = ? "
-                    "ORDER BY confidence DESC",
-                    (user_id, category),
-                ).fetchall()
+            rows = conn.execute(
+                "SELECT n.*, (SELECT COUNT(*) FROM rule_note_links l"
+                " JOIN profile_rules r ON r.id = l.rule_id AND r.archived = 0"
+                " WHERE l.note_id = n.id) AS rule_count"
+                " FROM profile_notes n WHERE n.user_id = ?"
+                + category_clause
+                + " ORDER BY n.confidence DESC",
+                params,
+            ).fetchall()
+        notes = [dict(r) for r in rows]
+        for note in notes:
+            if note["dismissed_at"]:
+                note["status"] = "dismissed"
             else:
-                rows = conn.execute(
-                    "SELECT * FROM profile_notes WHERE user_id = ? ORDER BY confidence DESC",
-                    (user_id,),
-                ).fetchall()
-            return [dict(r) for r in rows]
+                note["status"] = "used" if note["rule_count"] else "new"
+        return notes
+
+    def set_notes_dismissed(self, user_id: int, note_ids: list[int], dismissed: bool = True) -> int:
+        """Set notes aside, or return them to the inbox. Returns the number of notes matched.
+
+        Ids that do not belong to the user are ignored.
+        """
+        dismissed_at = datetime.now(UTC).isoformat() if dismissed else None
+        with self._conn() as conn:
+            cur = conn.executemany(
+                "UPDATE profile_notes SET dismissed_at = ? WHERE id = ? AND user_id = ?",
+                [(dismissed_at, note_id, user_id) for note_id in dict.fromkeys(note_ids)],
+            )
+            return max(cur.rowcount, 0)
 
     def get_synthesis_config(self, user_id: int) -> dict[str, Any] | None:
         with self._conn() as conn:
