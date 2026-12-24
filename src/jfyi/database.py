@@ -41,10 +41,10 @@ def same_project(a: str, b: str) -> bool:
     return all(x == y for x, y in zip(reversed(pa), reversed(pb), strict=False))
 
 
-def _in_project_scope(rule: sqlite3.Row, project_context: str | None) -> bool:
-    if project_context is None or rule["scope"] == "global":
+def _in_project_scope(scope: str, project_id: str | None, project_context: str | None) -> bool:
+    if project_context is None or scope == "global":
         return True
-    return rule["scope"] == "project" and same_project(rule["project_id"] or "", project_context)
+    return scope == "project" and same_project(project_id or "", project_context)
 
 
 class Database:
@@ -1396,7 +1396,7 @@ class Database:
             ).fetchall()
             results: list[dict[str, Any]] = []
             for row in rows:
-                if not _in_project_scope(row, project_context):
+                if not _in_project_scope(row["scope"], row["project_id"], project_context):
                     continue
                 d = dict(row)
                 links = conn.execute(
@@ -1576,7 +1576,7 @@ class Database:
             ).fetchall()
             results: list[dict[str, Any]] = []
             for row in rows:
-                if not _in_project_scope(row, project_context):
+                if not _in_project_scope(row["scope"], row["project_id"], project_context):
                     continue
                 d = dict(row)
                 links = conn.execute(
