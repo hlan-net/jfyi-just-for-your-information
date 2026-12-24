@@ -1031,6 +1031,28 @@
         </table>
       </div>
 
+      <!-- Corrections before and after each rule -->
+      <div class="card" v-if="ruleImpact.rules.length">
+        <h2 style="margin:0 0 0.5rem;">Corrections Before and After Each Rule</h2>
+        <p class="desc">Share of recorded outputs you corrected in the {{ ruleImpact.days }} days before and after a global rule was added. It shows a trend, not proof: other rules and changes in your work affect it too. A change is shown once both sides have at least {{ ruleImpact.min_interactions }} outputs.</p>
+        <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Rule</th><th>Added</th><th>Before</th><th>After</th><th>Change</th></tr></thead>
+          <tbody>
+            <tr v-for="r in ruleImpact.rules" :key="r.rule_id">
+              <td style="min-width:200px;">{{ r.rule_text }}</td>
+              <td style="white-space:nowrap;">{{ r.created_at.slice(0, 10) }}</td>
+              <td v-for="side in [r.before, r.after]" style="white-space:nowrap;">{{ side.correction_rate == null ? '—' : (side.correction_rate * 100).toFixed(0) + '%' }} <span style="color:var(--muted);font-size:0.8rem;">of {{ side.interactions }}</span></td>
+              <td style="white-space:nowrap;">
+                <span v-if="r.change == null" style="color:var(--muted);font-size:0.85rem;">Not enough data</span>
+                <span v-else :style="{color: r.change < 0 ? 'var(--green)' : r.change > 0 ? 'var(--red)' : 'var(--muted)'}">{{ r.change > 0 ? '+' : '' }}{{ (r.change * 100).toFixed(0) }} pp</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        </div>
+      </div>
+
       <!-- Rule effectiveness -->
       <div class="card" v-if="ruleEffectiveness.length">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;">
@@ -2412,6 +2434,7 @@ const DeveloperAnalytics = {
     const frictionClusters = ref([]);
     const constitutionBudget = ref({ rule_count: 0, token_count: 0, trend: [] });
     const ruleEffectiveness = ref([]);
+    const ruleImpact = ref({ days: 30, min_interactions: 0, rules: [] });
     const retirementQueue = ref([]);
     const retirementThreshold = ref(0.25);
     const decayRunning = ref(false);
@@ -2531,6 +2554,8 @@ const DeveloperAnalytics = {
         frictionClusters.value = Array.isArray(fc) ? fc : [];
         constitutionBudget.value = cb ?? { rule_count: 0, token_count: 0, trend: [] };
         ruleEffectiveness.value = Array.isArray(re) ? re : [];
+        const impact = await fetch(API + '/api/developer/rule-impact');
+        if (impact.ok) ruleImpact.value = await impact.json();
         retirementQueue.value = Array.isArray(rq) ? rq : [];
       } finally { loading.value = false; }
     };
@@ -2558,7 +2583,7 @@ const DeveloperAnalytics = {
     return {
       loading, summary, trend, frictionByAgent, latencyDist, ruleConfidence, ruleAccum,
       vibeMatches, frictionClusters, constitutionBudget,
-      ruleEffectiveness, retirementQueue, retirementThreshold, decayRunning, runDecay,
+      ruleEffectiveness, ruleImpact, retirementQueue, retirementThreshold, decayRunning, runDecay,
       trendDays, accumWeeks, tY,
       trendPoints, trendPath, trendArea, trendXLabels,
       budgetPoints, budgetPath, budgetArea, bY, budgetGridlines,

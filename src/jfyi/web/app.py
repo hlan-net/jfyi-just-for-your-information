@@ -55,6 +55,8 @@ class SynthesisConfigBody(BaseModel):
 # A rule's confidence is a probability-like weight; the decay and budget code
 # assumes it stays within [0, 1].
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
+# Below this many interactions on either side, a before/after rate is mostly noise.
+RULE_IMPACT_MIN_INTERACTIONS = 20
 RuleScope = Literal["global", "project", "agent"]
 
 
@@ -1033,6 +1035,16 @@ def _register_developer_api(app: FastAPI) -> None:
         current_user: CurrentUser, db: DBDep
     ) -> list[dict[str, Any]]:
         return await asyncio.to_thread(db.get_rule_effectiveness, current_user["id"])
+
+    @app.get("/api/developer/rule-impact")
+    async def developer_rule_impact(
+        current_user: CurrentUser, db: DBDep, days: int = 30
+    ) -> dict[str, Any]:
+        days = max(1, min(days, 365))
+        rules = await asyncio.to_thread(
+            db.get_rule_impact, current_user["id"], days, RULE_IMPACT_MIN_INTERACTIONS
+        )
+        return {"days": days, "min_interactions": RULE_IMPACT_MIN_INTERACTIONS, "rules": rules}
 
     @app.post("/api/developer/run-decay")
     async def developer_run_decay(current_user: CurrentUser, db: DBDep) -> dict[str, Any]:

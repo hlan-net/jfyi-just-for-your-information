@@ -5,6 +5,10 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ---
 
+## [Unreleased] — Rule impact
+
+- **Corrections before and after each rule** (`Insights → Trends`): the share of recorded outputs the developer corrected in the 30 days before and after a global rule was added. The change is shown once both sides have at least 20 outputs. New endpoint `GET /api/developer/rule-impact`.
+
 ## [Unreleased] — Tech-debt sweep (security and correctness fixes)
 
 - **MCP OAuth server**: `POST /mcp/oauth/token` now verifies the PKCE `code_verifier` (S256 / plain) whenever `/authorize` received a `code_challenge` — it was stored but never checked. Authorization codes expire after 10 minutes and stale ones are purged; `expires_in` reports the real token lifetime (365 days, was "10 years"); the discovery document advertises `code_challenge_methods_supported`. The token request's `redirect_uri` must now be identical to the one sent to `/authorize` (RFC 6749 §4.1.3), otherwise `invalid_grant`; it may be omitted only when the code was issued with a PKCE challenge and the verifier checks out. **Upgrade note:** a client that redeems a code without PKCE and without `redirect_uri` is now refused; the MCP SDK clients (Python and TypeScript) always send it.

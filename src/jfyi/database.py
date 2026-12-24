@@ -778,6 +778,57 @@ class Database:
             result.append(d)
         return result
 
+    def get_rule_impact(
+        self, user_id: int, days: int = 30, min_interactions: int = 20
+    ) -> list[dict[str, Any]]:
+        """Compare the correction rate before and after each global rule was created.
+
+        Each side covers at most ``days`` days. ``change`` is after − before (negative
+        = fewer corrections) and stays None until both sides hold at least
+        ``min_interactions`` interactions. Rules created close together share most of
+        their window, so the numbers show a trend, not the effect of one rule.
+        Project rules are left out: interactions do not record a project.
+        """
+        with self._conn() as conn:
+            rules = conn.execute(
+                "SELECT id, text, created_at FROM profile_rules"
+                " WHERE user_id = ? AND archived = 0 AND scope = 'global'"
+                " ORDER BY created_at DESC, id DESC",
+                (user_id,),
+            ).fetchall()
+            result = []
+            for rule in rules:
+                created = datetime.fromisoformat(rule["created_at"])
+                window = timedelta(days=days)
+                sides = []
+                for start, end in ((created - window, created), (created, created + window)):
+                    row = conn.execute(
+                        "SELECT COUNT(*) AS total, COALESCE(SUM(was_corrected), 0) AS corrected"
+                        " FROM interactions"
+                        " WHERE user_id = ? AND created_at >= ? AND created_at < ?",
+                        (user_id, start.isoformat(), end.isoformat()),
+                    ).fetchone()
+                    total = row["total"]
+                    rate = round(row["corrected"] / total, 3) if total else None
+                    sides.append({"interactions": total, "correction_rate": rate})
+                before, after = sides
+                enough = min(before["interactions"], after["interactions"]) >= max(
+                    min_interactions, 1
+                )
+                result.append(
+                    {
+                        "rule_id": rule["id"],
+                        "rule_text": rule["text"],
+                        "created_at": rule["created_at"],
+                        "before": before,
+                        "after": after,
+                        "change": round(after["correction_rate"] - before["correction_rate"], 3)
+                        if enough
+                        else None,
+                    }
+                )
+        return result
+
     # ── Constitution Budget Telemetry ─────────────────────────────────────
 
     def record_constitution_snapshot(self, user_id: int, rule_count: int, token_count: int) -> None:
