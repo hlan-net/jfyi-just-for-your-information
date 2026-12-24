@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -17,6 +18,31 @@ if TYPE_CHECKING:
     from .vector import VectorStore
 
 logger = logging.getLogger(__name__)
+
+
+def _project_path(project: str) -> list[str]:
+    """Split a git remote URL, ``owner/repo`` or directory name into comparable segments."""
+    path = project.strip().lower().rstrip("/").removesuffix(".git")
+    path = re.sub(r"^[a-z][a-z0-9+.-]*://", "", path)
+    path = path.rsplit("@", 1)[-1].replace(":", "/")
+    return [segment for segment in path.split("/") if segment]
+
+
+def same_project(a: str, b: str) -> bool:
+    """True when two project identifiers can name the same project.
+
+    The shorter one must match the end of the longer one, so ``jfyi`` matches
+    ``https://github.com/acme/jfyi.git`` but two different owners do not match.
+    """
+    pa, pb = _project_path(a), _project_path(b)
+    n = min(len(pa), len(pb))
+    return n > 0 and pa[-n:] == pb[-n:]
+
+
+def _in_project_scope(rule: sqlite3.Row, project_context: str | None) -> bool:
+    if project_context is None or rule["scope"] == "global":
+        return True
+    return rule["scope"] == "project" and same_project(rule["project_id"] or "", project_context)
 
 
 class Database:
@@ -1347,17 +1373,13 @@ class Database:
 
         Without project_context, returns all non-archived rules (backward
         compatible). With project_context, returns global rules plus rules
-        whose project_id matches, ordered so project-scoped rules sort first
+        whose project_id matches (a git remote URL and a bare repository or
+        directory name count as the same project), ordered so project-scoped rules sort first
         (highest specificity). project-scoped rules for a different project
         are excluded.
         """
         with self._conn() as conn:
             params: list[Any] = [user_id]
-            scope_clause = ""
-            if project_context is not None:
-                scope_clause = " AND (scope = 'global' OR (scope = 'project' AND project_id = ?))"
-                params.append(project_context)
-
             category_clause = ""
             if category:
                 category_clause = " AND category = ?"
@@ -1365,7 +1387,6 @@ class Database:
 
             rows = conn.execute(
                 "SELECT * FROM profile_rules WHERE user_id = ? AND archived = 0"
-                + scope_clause
                 + category_clause
                 + " ORDER BY CASE scope WHEN 'project' THEN 0 WHEN 'agent' THEN 1 ELSE 2 END,"
                 " confidence DESC, id DESC",
@@ -1373,6 +1394,8 @@ class Database:
             ).fetchall()
             results: list[dict[str, Any]] = []
             for row in rows:
+                if not _in_project_scope(row, project_context):
+                    continue
                 d = dict(row)
                 links = conn.execute(
                     "SELECT note_id FROM rule_note_links WHERE rule_id = ? ORDER BY note_id",
@@ -1544,17 +1567,15 @@ class Database:
         placeholders = ",".join("?" * len(ids))
         with self._conn() as conn:
             params: list[Any] = [*ids, user_id]
-            scope_clause = ""
-            if project_context is not None:
-                scope_clause = " AND (scope = 'global' OR (scope = 'project' AND project_id = ?))"
-                params.append(project_context)
             rows = conn.execute(
                 f"SELECT * FROM profile_rules WHERE id IN ({placeholders}) AND user_id=? "
-                "AND archived = 0" + scope_clause,
+                "AND archived = 0",
                 params,
             ).fetchall()
             results: list[dict[str, Any]] = []
             for row in rows:
+                if not _in_project_scope(row, project_context):
+                    continue
                 d = dict(row)
                 links = conn.execute(
                     "SELECT note_id FROM rule_note_links WHERE rule_id = ? ORDER BY note_id",

@@ -512,6 +512,10 @@
         <div class="icon">🧬</div>No curated rules yet — promote some notes or add a rule directly.
       </div>
       <div v-else>
+        <div v-if="omittedIds.size" class="guidance-box" style="margin:0 0 1rem;">
+          <strong>{{ omittedIds.size }} of {{ rules.length }} rules do not reach agents.</strong>
+          The constitution is capped at {{ ruleBudget }} tokens, and rules with the lowest confidence and effectiveness are left out first. Merge or delete rules, or raise <code>JFYI_CONSTITUTION_TOKEN_BUDGET</code>.
+        </div>
         <table style="margin-bottom: 1rem;">
           <thead>
             <tr>
@@ -530,7 +534,10 @@
                 <span v-else-if="r.scope === 'agent'" style="font-size:0.75rem;color:var(--muted);">🤖 agent</span>
                 <span v-else style="font-size:0.75rem;color:var(--muted);">🌐 global</span>
               </td>
-              <td>{{ r.text }}</td>
+              <td>
+                {{ r.text }}
+                <div v-if="omittedIds.has(r.id)" style="font-size:0.78rem;color:var(--orange);">⚠ Not sent to agents: over the token budget</div>
+              </td>
               <td style="color:var(--muted);font-size:0.85rem;">{{ (r.source_note_ids || []).length }} note{{ (r.source_note_ids || []).length === 1 ? '' : 's' }}</td>
               <td style="text-align: right;"><button class="btn-danger" style="border:none; cursor:pointer;" @click="deleteRule(r.id)">×</button></td>
             </tr>
@@ -2180,11 +2187,20 @@ const Constitution = {
       } finally { loadingIdentities.value = false; }
     };
 
+    // Rules the token budget keeps from agents.
+    const omittedIds = ref(new Set());
+    const ruleBudget = ref(0);
     const loadRules = async () => {
       loading.value = true;
       try {
         const res = await fetch(API + '/api/profile/rules');
         if (res.ok) rules.value = await res.json();
+        const delivery = await fetch(API + '/api/profile/rules/delivery');
+        if (delivery.ok) {
+          const d = await delivery.json();
+          omittedIds.value = new Set(d.omitted_rule_ids);
+          ruleBudget.value = d.budget;
+        }
       } finally { loading.value = false; }
     };
 
@@ -2246,7 +2262,7 @@ const Constitution = {
     });
 
     return {
-      rules, loading, copied, showAdd, newText, newCategory, newScope, newProjectId, addError, adding,
+      rules, loading, omittedIds, ruleBudget, copied, showAdd, newText, newCategory, newScope, newProjectId, addError, adding,
       categoryColor, deleteRule, createRule, copyRules,
       myIdentities, loadingIdentities, system: globalState.system
     };

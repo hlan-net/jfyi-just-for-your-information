@@ -709,6 +709,14 @@ def _register_profile_api(app: FastAPI) -> None:
             user_id=current_user["id"], category=category, project_context=project_context
         )
 
+    @app.get("/api/profile/rules/delivery")
+    async def get_rule_delivery(current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
+        """Which rules the token budget keeps from agents."""
+        from ..constitution import omitted_rule_ids
+
+        omitted = await asyncio.to_thread(omitted_rule_ids, db, current_user["id"])
+        return {"budget": settings.constitution_token_budget, "omitted_rule_ids": omitted}
+
     @app.post("/api/profile/rules/validate")
     async def validate_rule(
         body: RuleValidateRequest, current_user: CurrentUser, db: DBDep
@@ -1380,26 +1388,24 @@ def _register_export_api(app: FastAPI) -> None:
         current_user: CurrentUser,
         db: DBDep,
         project_context: str | None = None,
+        session_id: str | None = None,
     ) -> Response:
-        from ..config import settings
-        from ..prompt import trim_rules_to_budget
+        """The constitution as Markdown.
+
+        The Claude Code plugin passes ``session_id``: the rules are then recorded
+        as delivered to that session. A plain download records nothing.
+        """
+        from ..constitution import record_delivery, select_rules
+        from ..prompt import count_tokens, render_read_only_block
 
         uid = current_user["id"]
-        rules = await asyncio.to_thread(db.get_rules, user_id=uid, project_context=project_context)
-        emap = {
-            e["rule_id"]: e["effectiveness_factor"]
-            for e in await asyncio.to_thread(db.get_rule_effectiveness, uid)
-        }
-        rules = sorted(
-            rules,
-            key=lambda r: (
-                -{"project": 0, "agent": 1}.get(r.get("scope", "global"), 2),
-                r.get("confidence", 0.5) * emap.get(r["id"], 1.0),
-            ),
-            reverse=True,
+        rules, omitted = await asyncio.to_thread(
+            select_rules, db, uid, project_context=project_context
         )
-        rules, omitted = trim_rules_to_budget(rules, settings.constitution_token_budget)
-        return _agents_md_response(rules, omitted, project_context)
+        if session_id and rules:
+            tokens = count_tokens(render_read_only_block(rules))
+            await asyncio.to_thread(record_delivery, db, uid, rules, tokens, session_id)
+        return _agents_md_response(rules, len(omitted), project_context)
 
     @app.get("/api/export/all")
     async def export_all(current_user: CurrentUser, db: DBDep) -> Response:

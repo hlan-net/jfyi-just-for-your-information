@@ -26,10 +26,11 @@ from mcp.types import (
 
 from . import __version__
 from .analytics import AnalyticsEngine
+from .constitution import record_delivery, select_rules
 from .database import Database
 from .llm import create_llm_client
 from .memory import MemoryFacade
-from .prompt import count_tokens, render_read_only_block, trim_rules_to_budget
+from .prompt import count_tokens, render_read_only_block
 from .serializer import PayloadSerializer
 
 logger = logging.getLogger(__name__)
@@ -740,8 +741,8 @@ async def dispatch_tool(
         category = arguments.get("category")
         project_context = arguments.get("project_context")
         session_id = arguments.get("session_id")
-        rules = await asyncio.to_thread(
-            db.get_rules, user_id=user_id, category=category, project_context=project_context
+        rules, omitted = await asyncio.to_thread(
+            select_rules, db, user_id, category=category, project_context=project_context
         )
         if not rules:
             return [
@@ -755,25 +756,9 @@ async def dispatch_tool(
                     ),
                 )
             ]
-        from .config import settings
-
-        # Re-sort by confidence × effectiveness so the cap spends budget on
-        # rules that demonstrably reduce work, not just recently reinforced ones.
-        effectiveness_map = {
-            e["rule_id"]: e["effectiveness_factor"]
-            for e in await asyncio.to_thread(db.get_rule_effectiveness, user_id)
-        }
-
-        def _selection_score(r: dict) -> tuple[int, float]:
-            scope_rank = {"project": 0, "agent": 1}.get(r.get("scope", "global"), 2)
-            score = r.get("confidence", 0.5) * effectiveness_map.get(r["id"], 1.0)
-            return (-scope_rank, score)
-
-        rules = sorted(rules, key=_selection_score, reverse=True)
-        rules, omitted = trim_rules_to_budget(rules, settings.constitution_token_budget)
         block = render_read_only_block(rules)
         project_note = f" (+ project rules for '{project_context}')" if project_context else ""
-        omitted_note = f", {omitted} omitted (budget)" if omitted else ""
+        omitted_note = f", {len(omitted)} omitted (budget)" if omitted else ""
         preamble = (
             f"Developer constitution ({len(rules)} rules{project_note}{omitted_note}):\n"
             "Global rules apply throughout this session. Project-scoped rules apply "
@@ -781,12 +766,8 @@ async def dispatch_tool(
         )
         payload = preamble + block
         await asyncio.to_thread(
-            db.record_constitution_snapshot, user_id, len(rules), count_tokens(payload)
+            record_delivery, db, user_id, rules, count_tokens(payload), session_id
         )
-        if session_id:
-            await asyncio.to_thread(
-                db.record_rule_injections, user_id, session_id, [r["id"] for r in rules]
-            )
         return [TextContent(type="text", text=payload)]
 
     if name == "record_interaction":
