@@ -23,8 +23,10 @@ case "$BASE" in
   *)         ;;  # already the instance root
 esac
 BASE="${BASE%/}"
+MCP_URL_OK=1
 if [[ "$BASE" != "${URL%/}" ]]; then
   echo "JFYI: jfyi_url should be the instance root (${BASE}), not the MCP endpoint (${URL}). The constitution is still loaded, but the MCP tools will not connect until you fix it with /plugin configure jfyi@jfyi." >&2
+  MCP_URL_OK=0
 fi
 
 PROJECT="$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")"
@@ -43,6 +45,11 @@ case "$STATUS" in
   2*)
     cat "$BODY_FILE"
     printf '\n\n'
+    if [[ "$MCP_URL_OK" -eq 0 ]]; then
+      # .mcp.json uses jfyi_url as given, so do not tell the agent the tools work.
+      echo "JFYI MCP tools are NOT connected: jfyi_url points at the MCP endpoint instead of the instance root, so only the constitution above was loaded. Do not call the JFYI tools in this session; tell the developer to set jfyi_url to ${BASE} with /plugin configure jfyi@jfyi."
+      exit 0
+    fi
     echo "JFYI MCP tools are connected: invoke discover_tools(tool_name='recall_journal', arguments={...}) before proposing changes that may already have been decided; file stable preferences via discover_tools(tool_name='add_profile_note', arguments={...}) and decisions via discover_tools(tool_name='add_journal_note', arguments={...})."
     ;;
   404)

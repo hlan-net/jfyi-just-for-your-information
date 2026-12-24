@@ -239,6 +239,30 @@ def test_session_ttl_setting_default():
     assert live_settings.session_ttl_seconds >= 60
 
 
+def test_session_cookie_expires_server_side(monkeypatch):
+    import time
+
+    from jfyi.auth import create_session_cookie, verify_session_cookie
+
+    cookie = create_session_cookie(7)
+    assert verify_session_cookie(cookie) == {"user_id": 7}
+
+    # The same cookie value, presented after the TTL has passed, is refused.
+    issued = time.time()
+    monkeypatch.setattr(time, "time", lambda: issued + 86400 * 2)
+    assert verify_session_cookie(cookie) is None
+
+
+def test_untimestamped_legacy_session_cookie_is_rejected():
+    from itsdangerous import URLSafeSerializer
+
+    from jfyi.auth import verify_session_cookie
+    from jfyi.config import settings as live_settings
+
+    legacy = URLSafeSerializer(live_settings.jwt_secret.get_secret_value()).dumps({"user_id": 7})
+    assert verify_session_cookie(legacy) is None
+
+
 # ── Synthesize apply (note → curated rules) ───────────────────────────────────
 
 
@@ -612,3 +636,76 @@ def test_llm_models_endpoint_lists_models_without_key(client):
     assert data["base_url"] == "http://aisa/v1"
     assert data["models"] == ["qwen3:8b", "llama3"]
     assert "aisa-secret" not in resp.text
+
+
+# ── Input validation ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("confidence", [-0.1, 1.5, 100])
+def test_out_of_range_confidence_is_rejected(client, confidence):
+    note = client.post("/api/profile/notes", json={"text": "n", "confidence": confidence})
+    assert note.status_code == 422
+    rule = client.post("/api/profile/rules", json={"text": "r", "confidence": confidence})
+    assert rule.status_code == 422
+
+
+def test_unknown_rule_scope_is_rejected(client):
+    resp = client.post("/api/profile/rules", json={"text": "r", "scope": "everywhere"})
+    assert resp.status_code == 422
+    for scope in ("global", "project", "agent"):
+        body = {"text": f"r {scope}", "scope": scope, "project_id": "p"}
+        resp = client.post("/api/profile/rules", json=body)
+        assert resp.status_code == 201, resp.text
+
+
+def test_synthesize_rejects_non_numeric_priority_keys(client):
+    client.put(
+        "/api/profile/synthesis-config",
+        json={"provider": "anthropic", "model": "m", "api_key": "sk-ant-test"},
+    )
+    ids = [
+        client.post("/api/profile/notes", json={"text": f"note {i}"}).json()["id"] for i in range(2)
+    ]
+    resp = client.post(
+        "/api/profile/notes/synthesize", json={"note_ids": ids, "priorities": {"first": 1}}
+    )
+    assert resp.status_code == 422
+
+
+def test_negative_limits_do_not_lift_the_cap(client):
+    for _ in range(3):
+        client.post(
+            "/api/interactions",
+            json={
+                "agent_name": "agent-b",
+                "prompt": "p",
+                "response": "r",
+                "was_corrected": True,
+                "correction_latency_s": 15.0,
+            },
+        )
+    # SQLite treats LIMIT -1 as "no limit".
+    assert client.get("/api/analytics/friction-events?limit=-1").json() == []
+    assert client.get("/api/developer/vibe-matches?limit=-1").json() == []
+    assert client.get("/api/developer/trend?days=-5").status_code == 200
+    assert client.get("/api/developer/rule-accumulation?weeks=-5").status_code == 200
+
+
+def test_friction_events_read_runs_off_the_event_loop(client, monkeypatch):
+    """The SQLite read must run in a worker thread, not on the event loop."""
+    import asyncio
+
+    calls: list[bool] = []
+    original = Database.get_friction_events
+
+    def recording(self, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            calls.append(True)
+        except RuntimeError:
+            calls.append(False)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Database, "get_friction_events", recording)
+    assert client.get("/api/analytics/friction-events").status_code == 200
+    assert calls == [False]

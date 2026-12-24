@@ -45,7 +45,7 @@ def test_migration_v16_creates_journal_table(tmp_path):
     db_path = tmp_path / "j.db"
     Database(db_path)
     conn = sqlite3.connect(db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == Database.SCHEMA_VERSION
     cols = {r[1] for r in conn.execute("PRAGMA table_info(journal_entries)").fetchall()}
     conn.close()
     assert {"user_id", "entry_date", "title", "content_md", "entry_type", "source"} <= cols
@@ -70,7 +70,7 @@ def test_migration_v15_to_v16_preserves_data(tmp_path):
     # Reopen with Database to run v16 migration
     db2 = Database(db_path)
     conn2 = sqlite3.connect(db_path)
-    assert conn2.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert conn2.execute("PRAGMA user_version").fetchone()[0] == Database.SCHEMA_VERSION
     cols = {r[1] for r in conn2.execute("PRAGMA table_info(journal_entries)").fetchall()}
     conn2.close()
     assert {"user_id", "entry_date", "title", "content_md", "entry_type", "source"} <= cols
@@ -631,6 +631,8 @@ _SECRET_SAMPLES = [
     ("anthropic_key", "key sk-ant-" + "b" * 24),
     ("openai_key", "key sk-proj-aBcD_eFgH-iJkLmNoPqRsT12"),
     ("aws_access_key", "AKIA" + "A" * 16),
+    ("slack_token", "bot uses xoxb-" + "1234567890-abcdef"),
+    ("private_key_pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA7"),
 ]
 
 
@@ -679,6 +681,9 @@ async def test_add_profile_note_rejects_secret_in_metadata(ctx, field):
         "the API uses bearer tokens and an API key header",
         "prefers Bearer authentication over cookies",
         "rotate the JWT secret every quarter",
+        "splits bearer authentication/authorization into two middlewares",
+        "prefers xoxb-based tokens over user tokens",
+        "calls the branch task-managementsystemredesign2",
     ],
 )
 async def test_notes_that_only_mention_secrets_are_accepted(ctx, text):

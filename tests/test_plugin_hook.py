@@ -81,6 +81,8 @@ def test_mcp_endpoint_as_url_still_injects_and_warns(instance, suffix):
     result = _run(instance + suffix)
     assert result.returncode == 0
     assert CONSTITUTION in result.stdout
+    assert "JFYI MCP tools are NOT connected" in result.stdout
+    assert "tools are connected" not in result.stdout
     assert "should be the instance root" in result.stderr
     assert instance in result.stderr
 

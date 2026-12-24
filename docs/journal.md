@@ -14,7 +14,7 @@ The Journal tracks **how the developer works with AI agents**, not the progress 
 | Where corrections concentrated; which instruction helped or backfired | Product or design decisions of one project → project docs |
 | Tooling and configuration facts about using agents (plugin setup, endpoints) | Repository conventions → `CLAUDE.md` |
 | Decisions about agent use or workflow (e.g. *"step branches for speculative work"*) | General habits and preferences of the developer → `add_profile_note` |
-| — | Secrets → never recorded: `add_journal_note` and `add_profile_note` reject input that contains a credential and store nothing. PII (e-mail addresses) is redacted and the agent is told |
+| — | Secrets → never recorded: `add_journal_note` and `add_profile_note` reject input that contains a credential and store nothing. PII (e-mail addresses) is redacted and the agent is told so |
 
 `project_id` stays as an optional **substance identifier**: it keeps entries about unrelated areas of work apart so they do not collapse into one pool. It scopes the observation; it does not make the entry a project task log. `daily_digest` and `reflection` are the main content; `decision` is kept for decisions about agent use.
 

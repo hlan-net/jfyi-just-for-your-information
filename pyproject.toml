@@ -15,8 +15,9 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
     "httpx>=0.27.0",
-    "sqlalchemy>=2.0.1",
-    "aiosqlite>=0.20.0",
+    # POST /mcp/oauth/token parses a form body (Starlette needs this to do so).
+    # Previously only present transitively, through mcp.
+    "python-multipart>=0.0.9",
     "pydantic>=2.0.1",
     "pydantic-settings>=2.0.1",
     "typer>=0.12.0",
@@ -41,7 +42,9 @@ vector = [
     # ONNXMiniLM_L6_V2 EF. Needs both onnxruntime and HF tokenizers.
     # ~80 MB combined, vs ~2 GB for torch.
     "onnxruntime>=1.16",
-    "tokenizers>=0.20",
+    # tokenizers 1.0 removed Tokenizer.enable_truncation, which chromadb 1.5.x
+    # still calls, so every embedding fails. Lift the cap once chromadb supports it.
+    "tokenizers>=0.20,<1",
 ]
 cluster = [
     "scikit-learn>=1.4",
@@ -53,6 +56,8 @@ dev = [
     "httpx>=0.27.0",
     "ruff>=0.6.0",
     "chromadb>=1.5,<2",
+    # Same cap as in `vector`: chromadb itself does not limit tokenizers.
+    "tokenizers>=0.20,<1",
     "scikit-learn>=1.4",
 ]
 
@@ -64,6 +69,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Explicit so pytest-asyncio stops warning about the changing default.
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]

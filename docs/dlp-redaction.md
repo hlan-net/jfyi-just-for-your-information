@@ -28,11 +28,12 @@ Initial coverage targets the most common secret types found in developer workflo
 
 | Rule name | Pattern target |
 |-----------|---------------|
-| `aws_access_key` | `AKIA[0-9A-Z]{16}` |
-| `github_pat` | `ghp_[A-Za-z0-9]{36}` |
+| `aws_access_key` | `A[KS]IA[0-9A-Z]{16}` (long-lived and temporary STS keys) |
+| `github_pat` | `gh[pousr]_…` classic tokens and `github_pat_…` fine-grained tokens |
 | `anthropic_key` | `sk-ant-[A-Za-z0-9\-_]{20,}` |
-| `openai_key` | `sk-[A-Za-z0-9]{20,}` |
+| `openai_key` | `sk-[A-Za-z0-9]{20,}` and prefixed `sk-proj-…` / `sk-svcacct-…` / `sk-admin-…` keys |
 | `bearer_token` | `Bearer <token>` in Authorization headers |
+| `jwt` | Bare three-segment JSON Web Tokens (`eyJ….eyJ….…`) |
 | `private_key_pem` | `-----BEGIN ... PRIVATE KEY-----` blocks |
 | `email` | RFC-5322 email addresses |
 | `slack_token` | `xox[baprs]-[0-9A-Za-z\-]+` |
@@ -48,9 +49,10 @@ The pattern pack is defined in a single data structure, making it straightforwar
 
 ### Rejection at the agent write tools
 
-Redaction is the right answer for text JFYI observes in passing. It is the wrong answer for the two tools where an agent *chooses* what to write: storing `[REDACTED:jwt]` and replying "Note added" teaches the agent nothing and leaves a note with a hole in it. `add_profile_note` and `add_journal_note` therefore call `dlp.find_secrets()` first and refuse the whole call when a credential rule matches (`aws_access_key`, `github_pat`, `anthropic_key`, `openai_key`, `jwt`, `private_key_pem`, `slack_token`, or a `Bearer` value of 20+ characters). For `add_profile_note` the check also covers the `category` and `agent_name` metadata, which are stored as given. The response names the rules that matched, never the value, and nothing is stored ([#79](https://github.com/hlan-net/jfyi-just-for-your-information/issues/79)).
+Redaction is the right answer for text JFYI observes in passing. It is the wrong answer for the two tools where an agent *chooses* what to write: storing `[REDACTED:jwt]` and replying "Note added" teaches the agent nothing and leaves a note with a hole in it. `add_profile_note` and `add_journal_note` therefore call `dlp.find_secrets()` first and refuse the whole call when a credential rule matches (`aws_access_key`, `github_pat`, `anthropic_key`, `openai_key`, `jwt`, `private_key_pem`, `slack_token`, or `bearer_token`). For `add_profile_note` the check also covers the `category` and `agent_name` metadata, which are stored as given. The response names the rules that matched, never the value, and nothing is stored ([#79](https://github.com/hlan-net/jfyi-just-for-your-information/issues/79)).
 
-- The `Bearer` threshold is stricter here than in the redaction rule, so prose such as *"the API uses bearer tokens"* is accepted.
+- Refusing a whole note costs more than redacting a few words, so some rules are stricter here than in the pattern pack (`_REJECTION_OVERRIDES`): a `Bearer` value needs 20+ characters and a digit, a Slack token 10+ characters and a digit, and an OpenAI key must not start inside a word. Prose such as *"bearer authentication/authorization"* or *"xoxb-based tokens"* is not refused; whatever only the looser rule matches is still redacted.
+- For `private_key_pem` the `BEGIN` line alone is enough, so a key cut off before its `END` line is refused too.
 - PII (`email`) is not a credential: it is still redacted and the note is stored, with a notice in the response.
 - The dashboard REST API (`/api/journal`, rule edits) keeps redacting: there a human is typing, and a refused save loses their text.
 - `JFYI_DLP_ENABLED=false` bypasses rejection together with redaction.

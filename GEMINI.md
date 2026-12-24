@@ -6,7 +6,7 @@ JFYI is an advanced, passive Model Context Protocol (MCP) server and analytics p
 
 - **Core Logic:** Python 3.11+ using the [MCP SDK](https://github.com/modelcontextprotocol/python-sdk).
 - **Web Layer:** [FastAPI](https://fastapi.tiangolo.com/) and [Uvicorn](https://www.uvicorn.org/) serve both the SSE transport for MCP and the built-in web dashboard.
-- **Persistence:** [SQLAlchemy](https://www.sqlalchemy.org/) with [Aiosqlite](https://aiosqlite.omnilib.dev/) (SQLite) for profile rules and interaction telemetry. Optional [ChromaDB](https://www.trychroma.com/) for vector-based semantic search.
+- **Persistence:** SQLite through the standard-library `sqlite3` module for profile rules and interaction telemetry. Optional [ChromaDB](https://www.trychroma.com/) for vector-based semantic search.
 - **CLI:** Powered by [Typer](https://typer.tiangolo.com/) and [Rich](https://rich.readthedocs.io/).
 - **Deployment:** [Docker](https://www.docker.com/), [Helm](https://helm.sh/) (OCI-based), and [GitHub Container Registry (GHCR)](https://github.com/features/packages).
 
@@ -59,7 +59,7 @@ JFYI exposes several high-value tools to AI agents:
 - `src/jfyi/`: Main Python package.
     - `server.py`: MCP server implementation and tool definitions.
     - `analytics.py`: Logic for calculating friction scores and agent alignment.
-    - `database.py`: SQLite/SQLAlchemy storage layer.
+    - `database.py`: SQLite (`sqlite3`) storage layer.
     - `web/`: FastAPI application and static assets for the dashboard.
 - `tests/`: Comprehensive test suite covering API, database, and analytics.
 - `helm/`: Kubernetes Helm chart for enterprise deployment.

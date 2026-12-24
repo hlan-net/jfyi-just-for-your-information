@@ -289,3 +289,22 @@ async def test_tool_remember_short_term_via_discover(ctx):
     )
     assert "ctx" in result[0].text
     assert db.stm_get("s2", 1, "ctx") == "hello"
+
+
+def test_stm_set_evicts_expired_entries_of_other_sessions(db):
+    """Abandoned sessions must not accumulate rows forever: a write sweeps them."""
+    import sqlite3
+
+    db.stm_set("old-session", 1, "k", "v", ttl_seconds=60)
+    conn = sqlite3.connect(db.db_path)
+    past = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+    conn.execute("UPDATE short_term_memory SET expires_at=?", (past,))
+    conn.commit()
+    conn.close()
+
+    db.stm_set("new-session", 1, "k", "v2", ttl_seconds=60)
+
+    conn = sqlite3.connect(db.db_path)
+    sessions = [r[0] for r in conn.execute("SELECT session_id FROM short_term_memory")]
+    conn.close()
+    assert sessions == ["new-session"]

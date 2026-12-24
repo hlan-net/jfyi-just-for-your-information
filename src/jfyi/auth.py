@@ -3,7 +3,7 @@ from typing import Any
 
 import jwt
 from authlib.integrations.starlette_client import OAuth
-from itsdangerous import URLSafeSerializer
+from itsdangerous import URLSafeTimedSerializer
 
 from .config import settings
 from .database import Database
@@ -75,10 +75,13 @@ def get_oauth_client(name: str):
 
 def create_mcp_jwt(user_id: int, expires_in_days: int = 365) -> str:
     """Create a long-lived JWT for MCP client authentication."""
+    # One clock read for both claims, so exp - iat is exactly the lifetime even
+    # when the call straddles a second boundary.
+    now = int(time.time())
     payload = {
         "sub": str(user_id),
-        "exp": int(time.time()) + (expires_in_days * 86400),
-        "iat": int(time.time()),
+        "exp": now + (expires_in_days * 86400),
+        "iat": now,
         "iss": "jfyi",
         "type": "mcp",
     }
@@ -98,16 +101,50 @@ def verify_mcp_jwt(token: str) -> dict[str, Any] | None:
         return None
 
 
+def mcp_user_id_from_headers(headers: Any) -> int | None:
+    """Resolve the user id from an MCP token carried in request headers.
+
+    Accepted carriers, in order: ``Authorization: Bearer <token>`` (scheme is
+    case-insensitive), ``X-MCP-Token`` and ``X-Agy-Token`` (Antigravity CLI).
+    Returns None when no valid token is present. The caller is responsible for
+    checking that the user still exists.
+    """
+    token = None
+    auth_header = headers.get("authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        token = headers.get("x-mcp-token")
+    if not token:
+        token = headers.get("x-agy-token")
+    if not token:
+        return None
+
+    payload = verify_mcp_jwt(token)
+    if not payload or "sub" not in payload:
+        return None
+    try:
+        return int(payload["sub"])
+    except (ValueError, TypeError):
+        return None
+
+
 def create_session_cookie(user_id: int) -> str:
-    """Create a signed session cookie value."""
-    serializer = URLSafeSerializer(settings.jwt_secret.get_secret_value())
+    """Create a signed, timestamped session cookie value."""
+    serializer = URLSafeTimedSerializer(settings.jwt_secret.get_secret_value())
     return serializer.dumps({"user_id": user_id})
 
 
 def verify_session_cookie(cookie_val: str) -> dict[str, Any] | None:
-    """Verify a signed session cookie and return its payload."""
-    serializer = URLSafeSerializer(settings.jwt_secret.get_secret_value())
+    """Verify a signed session cookie and return its payload.
+
+    The signature carries the issue time, and a cookie older than
+    ``session_ttl_seconds`` is rejected. The browser-side ``max-age`` alone is
+    not an expiry: a copied cookie value would otherwise stay valid for as long
+    as the signing secret does.
+    """
+    serializer = URLSafeTimedSerializer(settings.jwt_secret.get_secret_value())
     try:
-        return serializer.loads(cookie_val)
+        return serializer.loads(cookie_val, max_age=settings.session_ttl_seconds)
     except Exception:
         return None

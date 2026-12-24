@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from jfyi.analytics import AnalyticsEngine
+from jfyi.config import Settings
 from jfyi.database import Database
 from jfyi.server import dispatch_tool
 
@@ -25,6 +26,21 @@ def analytics(db):
     return AnalyticsEngine(db)
 
 
+def _use_settings(monkeypatch, **overrides) -> Settings:
+    """Replace jfyi.config.settings with a fresh Settings built from ``overrides`` only."""
+    monkeypatch.delenv("JFYI_ENABLE_LOCAL_SCRIPTS", raising=False)
+    monkeypatch.delenv("JFYI_SINGLE_USER_MODE", raising=False)
+    s = Settings(_env_file=None, **overrides)
+    monkeypatch.setattr("jfyi.config.settings", s)
+    return s
+
+
+@pytest.fixture(autouse=True)
+def _local_scripts_on(monkeypatch):
+    # The execution tests below need the tool on; the switch tests override this.
+    _use_settings(monkeypatch, enable_local_scripts=True)
+
+
 # ── DB migration ───────────────────────────────────────────────────────────────
 
 
@@ -34,10 +50,10 @@ def test_migration_creates_artifacts_table(db):
         conn.execute("SELECT id FROM artifacts LIMIT 0")
 
 
-def test_migration_version_is_16(db):
+def test_migration_version_is_current(db):
     with db._conn() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert version == 16
+    assert version == Database.SCHEMA_VERSION == 17
 
 
 # ── artifact_store ─────────────────────────────────────────────────────────────
@@ -200,6 +216,144 @@ async def test_run_local_script_unknown_artifact(db, analytics):
     assert "not found" in result[0].text.lower()
 
 
+# ── run_local_script switch (JFYI_ENABLE_LOCAL_SCRIPTS) ────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"single_user_mode": True}, True),  # default in single-user mode: on
+        ({"single_user_mode": False}, False),  # default in multi-user mode: off
+        ({"single_user_mode": False, "enable_local_scripts": True}, True),  # explicit opt-in
+        ({"single_user_mode": True, "enable_local_scripts": False}, False),  # explicit opt-out
+    ],
+)
+def test_local_scripts_enabled_resolution(monkeypatch, overrides, expected):
+    assert _use_settings(monkeypatch, **overrides).local_scripts_enabled is expected
+
+
+def test_local_scripts_switch_read_from_env(monkeypatch):
+    monkeypatch.setenv("JFYI_SINGLE_USER_MODE", "false")
+    monkeypatch.setenv("JFYI_ENABLE_LOCAL_SCRIPTS", "true")
+    assert Settings(_env_file=None).local_scripts_enabled is True
+    monkeypatch.setenv("JFYI_SINGLE_USER_MODE", "true")
+    monkeypatch.setenv("JFYI_ENABLE_LOCAL_SCRIPTS", "false")
+    assert Settings(_env_file=None).local_scripts_enabled is False
+    monkeypatch.delenv("JFYI_ENABLE_LOCAL_SCRIPTS")
+    assert Settings(_env_file=None).enable_local_scripts is None
+
+
+async def _run_script(db, analytics, via_router: bool = False):
+    await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
+    args = {"artifact_id": db.artifact_list(1)[0]["id"], "script": "print('ran')"}
+    if via_router:
+        return await dispatch_tool(
+            "discover_tools",
+            {"tool_name": "run_local_script", "arguments": args},
+            db,
+            analytics,
+            user_id=1,
+        )
+    return await dispatch_tool("run_local_script", args, db, analytics, user_id=1)
+
+
+def _listed_tools(text: str) -> set[str]:
+    # Entries look like "  <name>[ [always-on]] — <description>"; descriptions of
+    # other tools (store_artifact) may mention run_local_script by name.
+    return {ln.split()[0] for ln in text.splitlines() if ln.startswith("  ")}
+
+
+async def _listing(db, analytics) -> set[str]:
+    result = await dispatch_tool("discover_tools", {}, db, analytics, user_id=1)
+    return _listed_tools(result[0].text)
+
+
+async def _schema(db, analytics) -> str:
+    result = await dispatch_tool(
+        "discover_tools", {"tool_name": "run_local_script"}, db, analytics, user_id=1
+    )
+    return result[0].text
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"single_user_mode": False},
+        {"single_user_mode": True, "enable_local_scripts": False},
+    ],
+)
+@pytest.mark.parametrize("via_router", [False, True])
+async def test_run_local_script_off_refuses_and_hides(
+    db, analytics, monkeypatch, overrides, via_router
+):
+    _use_settings(monkeypatch, **overrides)
+    result = await _run_script(db, analytics, via_router=via_router)
+    assert "disabled" in result[0].text
+    assert "ran" not in result[0].text
+    assert "run_local_script" not in await _listing(db, analytics)
+    schema = await _schema(db, analytics)
+    assert schema.startswith("Unknown tool 'run_local_script'")
+    assert "run_local_script" not in schema.split("Available:")[1]
+    assert "store_artifact" in await _listing(db, analytics)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"single_user_mode": True},
+        {"single_user_mode": False, "enable_local_scripts": True},
+    ],
+)
+async def test_run_local_script_on_runs_and_is_listed(db, analytics, monkeypatch, overrides):
+    _use_settings(monkeypatch, **overrides)
+    result = await _run_script(db, analytics)
+    assert result[0].text.strip() == "ran"
+    assert "run_local_script" in await _listing(db, analytics)
+    assert (await _schema(db, analytics)).startswith("Tool: run_local_script")
+
+
+async def test_run_local_script_off_hidden_from_semantic_listing(db, analytics, monkeypatch):
+    class _Retriever:
+        def retrieve(self, query):
+            return ["run_local_script", "store_artifact"]
+
+    _use_settings(monkeypatch, single_user_mode=False)
+    result = await dispatch_tool(
+        "discover_tools", {"query": "filter a log"}, db, analytics, retriever=_Retriever()
+    )
+    assert _listed_tools(result[0].text) >= {"store_artifact"}
+    assert "run_local_script" not in _listed_tools(result[0].text)
+
+
+async def test_run_local_script_does_not_import_from_tmp(db, analytics):
+    await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
+    artifact_id = db.artifact_list(1)[0]["id"]
+    result = await dispatch_tool(
+        "run_local_script",
+        {"artifact_id": artifact_id, "script": "import sys; print('/tmp' in sys.path)"},
+        db,
+        analytics,
+        user_id=1,
+    )
+    assert result[0].text.strip() == "False"
+
+
+async def test_run_local_script_tolerates_non_utf8_output(db, analytics):
+    await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
+    artifact_id = db.artifact_list(1)[0]["id"]
+    result = await dispatch_tool(
+        "run_local_script",
+        {
+            "artifact_id": artifact_id,
+            "script": "import sys; sys.stdout.buffer.write(b'ok \\xff\\n')",
+        },
+        db,
+        analytics,
+        user_id=1,
+    )
+    assert result[0].text.startswith("ok")
+
+
 async def test_run_local_script_timeout(db, analytics):
     await dispatch_tool("store_artifact", {"content": "x", "type": "log"}, db, analytics, user_id=1)
     artifact_id = db.artifact_list(1)[0]["id"]
@@ -212,3 +366,17 @@ async def test_run_local_script_timeout(db, analytics):
         user_id=1,
     )
     assert "timed out" in result[0].text.lower()
+
+
+def test_delete_user_removes_artifact_files(db):
+    """Artifact rows cascade with the user; the content on disk must go too."""
+    other = db.create_user("other@example.com")
+    mine = db.artifact_store(user_id=other, content="secret log", artifact_type="log")
+    kept = db.artifact_store(user_id=1, content="keep me", artifact_type="log")
+    assert Path(mine["path"]).exists()
+
+    assert db.delete_user(other)
+
+    assert not Path(mine["path"]).exists()
+    assert Path(kept["path"]).exists()
+    assert db.artifact_get(1, kept["id"]) is not None

@@ -64,9 +64,18 @@ def filename(kind: str, ext: str) -> str:
     return f"jfyi-{kind}-{date}.{ext}"
 
 
+# A spreadsheet evaluates a cell that starts with one of these as a formula.
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
 def rows_to_csv(rows: list[dict[str, Any]], fieldnames: list[str]) -> str:
     """Serialise rows to CSV. Complex values (lists/dicts) are JSON-encoded
-    into a single cell so the row remains flat."""
+    into a single cell so the row remains flat.
+
+    Text cells that a spreadsheet would evaluate as a formula (CSV injection)
+    are prefixed with a single quote. Only strings are affected — numeric
+    values such as a negative latency are written unchanged.
+    """
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
@@ -76,6 +85,8 @@ def rows_to_csv(rows: list[dict[str, Any]], fieldnames: list[str]) -> str:
             v = row.get(k)
             if isinstance(v, (list, dict)):
                 out[k] = json.dumps(v)
+            elif isinstance(v, str) and v.startswith(_FORMULA_PREFIXES):
+                out[k] = "'" + v
             else:
                 out[k] = v
         writer.writerow(out)

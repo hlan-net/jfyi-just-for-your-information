@@ -155,6 +155,7 @@ discover_tools(tool_name="add_profile_note", arguments={"text": "Prefers early r
   <h3><code>run_local_script</code> <span class="badge badge-discoverable">discoverable</span></h3>
   <p><strong>Token cost:</strong> 30 &nbsp;|&nbsp; <strong>Purpose:</strong> context footprint reduction</p>
   <p>Executes a short Python script against a stored artifact. The artifact's file path is available as the pre-defined variable <code>artifact_path</code>. Returns up to 50 lines of stdout. Use this to extract a focused summary from a large artifact without injecting the full content into context.</p>
+  <p><strong>Availability:</strong> on by default only in single-user mode (<code>JFYI_SINGLE_USER_MODE=true</code>), off by default otherwise. <code>JFYI_ENABLE_LOCAL_SCRIPTS=true</code> or <code>=false</code> overrides the default in either mode. When off, the tool is not listed by <code>discover_tools</code> and calls to it are refused.</p>
   <pre><code>discover_tools(tool_name="run_local_script", arguments={
   "artifact_id": "abc123",
   "script": "with open(artifact_path) as f: print(f.read()[:500])"
