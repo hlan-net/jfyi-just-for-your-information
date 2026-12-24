@@ -5,6 +5,13 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ---
 
+## [Unreleased] — Correction content
+
+- **Corrections record what was corrected**: `record_interaction` takes `correction_summary`, one or two sentences on what the developer changed and why. It becomes the friction event's description, so the activity feed, clustering, session summaries and inferred notes work from content instead of "Output corrected after 3.0s". It is redacted like other input and implies `was_corrected`.
+- **`record_interaction` no longer needs the prompt and the response**: both are optional, since only a hash was ever stored. The description now asks agents to call it when the developer's reply shows the outcome, not right after generating. Without a `response`, an accepted output does not count as a vibe match.
+- **Inference engine skips corrections without a summary**: they are marked processed without calling the model, which could only guess. This includes events recorded before the upgrade. One-off and project-specific corrections produce no note.
+- **Claude Code plugin 0.1.4**: the skill tells the agent when and how to record accepted and corrected outputs.
+
 ## [Unreleased] — Tech-debt sweep (security and correctness fixes)
 
 - **MCP OAuth server**: `POST /mcp/oauth/token` now verifies the PKCE `code_verifier` (S256 / plain) whenever `/authorize` received a `code_challenge` — it was stored but never checked. Authorization codes expire after 10 minutes and stale ones are purged; `expires_in` reports the real token lifetime (365 days, was "10 years"); the discovery document advertises `code_challenge_methods_supported`. The token request's `redirect_uri` must now be identical to the one sent to `/authorize` (RFC 6749 §4.1.3), otherwise `invalid_grant`; it may be omitted only when the code was issued with a PKCE challenge and the verifier checks out. **Upgrade note:** a client that redeems a code without PKCE and without `redirect_uri` is now refused; the MCP SDK clients (Python and TypeScript) always send it.
