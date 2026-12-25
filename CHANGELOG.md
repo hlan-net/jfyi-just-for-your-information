@@ -5,19 +5,19 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ---
 
-## [Unreleased] — Rule impact
+## [v2.20.0] — From observations to rules: curation flow, correction content, rule delivery and rule impact
 
-- **Corrections before and after each rule** (`Insights → Trends`): the share of recorded outputs the developer corrected before and after a global rule was added, over equally long periods of at most 30 days. The change is shown once both sides have at least 20 outputs, and coloured only when it is larger than chance would explain. New endpoint `GET /api/developer/rule-impact`.
+**Upgrade notes:** this release contains schema migration v18 (`profile_notes.dismissed_at`), which runs at start-up. Claude Code plugin users should update the plugin to 0.1.5.
 
-## [Unreleased] — Rule delivery
+### Curation flow
 
-- **Project rules reach the plugin when they are scoped by git remote URL**: the plugin identifies a project by directory name, and only an exact match counted. A URL, `owner/repo` and a bare name now match when one is the end of the other; two different owners do not. The plugin also sends the `origin` URL without credentials. If only a bare name is known and it fits several repositories, their rules are withheld.
-- **Rules delivered by the Claude Code plugin are recorded** (plugin 0.1.5): the SessionStart hook sends the session id, so rule effectiveness, decay and the constitution-size trend also work for plugin-only users. The hook tells the agent the id to pass to the JFYI tools. Downloading `AGENTS.md` records nothing.
-- **The Constitution page shows which rules do not reach agents** because of `JFYI_CONSTITUTION_TOKEN_BUDGET`, and in which projects. New endpoint `GET /api/profile/rules/delivery`.
-- **Only global rules decay**: a project- or agent-scoped rule lost confidence for sessions in which it could not be delivered.
-- Rule selection lives in one place (`constitution.py`), shared by the MCP tool, the plugin export and the dashboard.
+- **Notes Inbox empties as you work**: every note has a status, *new*, *used* (cited by at least one active rule) or *dismissed*. The inbox opens on new notes, and the nav badge and Overview count only those. Notes can be dismissed and restored, one at a time or in bulk, without deleting the evidence. *Used* is derived from `rule_note_links`, so notes already behind a rule are marked at once, and deleting a note's last rule returns it to the inbox. New endpoint `POST /api/profile/notes/dismiss`; `GET /api/profile/notes` returns `status` and `rule_count`.
+- **Schema migration v18**: `profile_notes.dismissed_at`.
+- **Synthesized rules are reviewed one by one**: each proposal can be accepted, reworded, recategorised or left out before saving. The model now sees the existing rules and is told not to repeat them; proposals that still resemble one are flagged and start unticked. An empty result is reported as "nothing new" instead of an error.
+- **Synthesized rules keep the confidence shown in the preview**: it was discarded on save and every rule started at 50%.
+- **Compose into rule** starts from the note's own text when a single note is selected, and *Promote* is available on every note, not only inferred ones.
 
-## [Unreleased] — Correction content
+### Correction content
 
 - **Corrections record what was corrected**: `record_interaction` takes `correction_summary`, one or two sentences on what the developer changed and why. It becomes the friction event's description, so the activity feed, clustering, session summaries and inferred notes work from content instead of "Output corrected after 3.0s". It implies `was_corrected` when that is left out. A summary that contains a credential is rejected, as in `add_profile_note`.
 - **`record_interaction` no longer needs the prompt and the response**: both are optional, since only a hash was ever stored. The description now asks agents to call it when the developer's reply shows the outcome, not right after generating. An accepted output without a `response` counts as a vibe match.
@@ -25,13 +25,19 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 - **DLP redacts a private key that is cut off before its END line**, not only complete ones.
 - **Claude Code plugin 0.1.4**: the skill tells the agent when and how to record accepted and corrected outputs.
 
-## [Unreleased] — Curation flow
+### Rule delivery
 
-- **Notes Inbox empties as you work**: every note has a status, *new*, *used* (cited by at least one active rule) or *dismissed*. The inbox opens on new notes, and the nav badge and Overview count only those. Notes can be dismissed and restored, one at a time or in bulk, without deleting the evidence. *Used* is derived from `rule_note_links`, so notes already behind a rule are marked at once, and deleting a note's last rule returns it to the inbox. New endpoint `POST /api/profile/notes/dismiss`; `GET /api/profile/notes` returns `status` and `rule_count`.
-- **Schema migration v18**: `profile_notes.dismissed_at`.
-- **Synthesized rules are reviewed one by one**: each proposal can be accepted, reworded, recategorised or left out before saving. The model now sees the existing rules and is told not to repeat them; proposals that still resemble one are flagged and start unticked. An empty result is reported as "nothing new" instead of an error.
-- **Synthesized rules keep the confidence shown in the preview**: it was discarded on save and every rule started at 50%.
-- **Compose into rule** starts from the note's own text when a single note is selected, and *Promote* is available on every note, not only inferred ones.
+- **Project rules reach the plugin when they are scoped by git remote URL**: the plugin identifies a project by directory name, and only an exact match counted. A URL, `owner/repo` and a bare name now match when one is the end of the other; two different owners do not. The plugin also sends the `origin` URL without credentials. If only a bare name is known and it fits several repositories, their rules are withheld.
+- **Rules delivered by the Claude Code plugin are recorded** (plugin 0.1.5): the SessionStart hook sends the session id, so rule effectiveness, decay and the constitution-size trend also work for plugin-only users. The hook tells the agent the id to pass to the JFYI tools. Downloading `AGENTS.md` records nothing.
+- **The Constitution page shows which rules do not reach agents** because of `JFYI_CONSTITUTION_TOKEN_BUDGET`, and in which projects. New endpoint `GET /api/profile/rules/delivery`.
+- **Only global rules decay**: a project- or agent-scoped rule lost confidence for sessions in which it could not be delivered.
+- Rule selection lives in one place (`constitution.py`), shared by the MCP tool, the plugin export and the dashboard.
+
+### Rule impact
+
+- **Corrections before and after each rule** (`Insights → Trends`): the share of recorded outputs the developer corrected before and after a global rule was added, over equally long periods of at most 30 days. The change is shown once both sides have at least 20 outputs, and coloured only when it is larger than chance would explain. New endpoint `GET /api/developer/rule-impact`.
+
+---
 
 ## [v2.19.0] — Security and correctness fixes, Streamable HTTP as the advertised default, secret rejection
 
