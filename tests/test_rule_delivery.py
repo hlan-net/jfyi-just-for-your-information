@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -35,6 +37,8 @@ def client(ctx):
         ("acme/jfyi", "ssh://git@github.com/acme/jfyi", True),
         ("https://github.com/acme/jfyi", "git@github.com:acme/jfyi.git", True),
         ("https://github.com/acme/jfyi", "https://github.com/other/jfyi", False),
+        ("ssh://git@git.corp.com:2222/acme/jfyi.git", "https://git.corp.com/acme/jfyi", True),
+        ("https://www.github.com/acme/jfyi", "github.com/acme/jfyi", True),
         ("fyi", "https://github.com/acme/jfyi", False),
         ("", "jfyi", False),
         ("", "", False),
@@ -82,9 +86,65 @@ async def test_dashboard_names_the_rules_agents_do_not_get(client, ctx, monkeypa
     project = db.add_rule(1, "nine ten", scope="project", project_id="jfyi", confidence=0.1)
 
     body = client.get("/api/profile/rules/delivery").json()
-    assert body == {"budget": 8, "omitted_rule_ids": [dropped]}
-    assert {kept, project}.isdisjoint(body["omitted_rule_ids"])
+    assert body == {
+        "budget": 8,
+        "omitted": [
+            {"project_id": None, "rule_ids": [dropped]},
+            # The project rule ranks first there and costs the session both global rules.
+            {"project_id": "jfyi", "rule_ids": [kept, dropped]},
+        ],
+    }
+    assert project not in {i for o in body["omitted"] for i in o["rule_ids"]}
 
     result = await dispatch_tool("get_developer_profile", {"project_context": ""}, *ctx)
     assert "one two three four" in result[0].text
     assert "five six" not in result[0].text
+
+
+def test_repositories_sharing_a_name_do_not_share_rules(client, ctx):
+    db, _ = ctx
+    for owner in ("a", "b"):
+        db.add_rule(
+            1, f"rule of {owner}", scope="project", project_id=f"https://github.com/{owner}/api"
+        )
+    db.add_rule(1, "bare rule", scope="project", project_id="api")
+
+    unknown = client.get("/api/export/agents-md?project_context=api").text
+    assert "bare rule" in unknown
+    assert "rule of" not in unknown
+
+    known = client.get(
+        "/api/export/agents-md",
+        params={"project_context": "api", "project_remote": "git@github.com:a/api.git"},
+    ).text
+    assert "bare rule" in known
+    assert "rule of a" in known
+    assert "rule of b" not in known
+
+
+def test_rules_are_delivered_when_recording_fails(client, ctx, monkeypatch):
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    ctx[0].add_rule(1, "global rule")
+    monkeypatch.setattr(ctx[0], "record_constitution_snapshot", locked)
+    response = client.get("/api/export/agents-md?session_id=ses-1")
+    assert response.status_code == 200
+    assert "global rule" in response.text
+
+
+def test_unusable_session_id_is_not_recorded(client, ctx):
+    ctx[0].add_rule(1, "global rule")
+    for bad in ("x" * 129, "a b"):
+        assert client.get("/api/export/agents-md", params={"session_id": bad}).status_code == 200
+        assert _served(ctx[0], bad) == set()
+
+
+def test_decay_spares_rules_other_projects_cannot_receive(client, ctx):
+    db, _ = ctx
+    db.add_rule(1, "global rule")
+    db.add_rule(1, "of project a", scope="project", project_id="a")
+    db.add_rule(1, "agent rule", scope="agent")
+    for i in range(5):
+        client.get(f"/api/export/agents-md?project_context=b&session_id=s{i}")
+    assert db.run_rule_decay(1, window=5) == []

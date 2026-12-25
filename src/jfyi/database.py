@@ -7,6 +7,7 @@ import logging
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,8 +24,11 @@ logger = logging.getLogger(__name__)
 def _project_path(project: str) -> list[str]:
     """Split a git remote URL, ``owner/repo`` or directory name into comparable segments."""
     path = project.strip().lower().rstrip("/").removesuffix(".git")
-    path = re.sub(r"^[a-z][a-z0-9+.-]*://", "", path)
-    path = path.rsplit("@", 1)[-1].replace(":", "/")
+    path, had_scheme = re.subn(r"^[a-z][a-z0-9+.-]*://", "", path)
+    path = path.rsplit("@", 1)[-1]
+    if had_scheme:
+        path = re.sub(r"^([^/:]+):\d+(?=/)", r"\1", path)  # host:port
+    path = path.removeprefix("www.").replace(":", "/")
     return [segment for segment in path.split("/") if segment]
 
 
@@ -41,10 +45,23 @@ def same_project(a: str, b: str) -> bool:
     return all(x == y for x, y in zip(reversed(pa), reversed(pb), strict=False))
 
 
-def _in_project_scope(scope: str, project_id: str | None, project_context: str | None) -> bool:
-    if project_context is None or scope == "global":
-        return True
-    return scope == "project" and same_project(project_id or "", project_context)
+def _matching_projects(
+    project_ids: set[str], project_context: str, project_remote: str | None
+) -> set[str]:
+    """The stored project ids that name the session's project.
+
+    With a git remote, the directory name only matches ids that are bare names too.
+    Without one, a bare name that fits several different repositories is ambiguous,
+    and their rules are withheld: one client's rules must not reach another's project.
+    """
+    named = {p for p in project_ids if same_project(p, project_context)}
+    bare = {p for p in named if len(_project_path(p)) == 1}
+    if project_remote:
+        return bare | {p for p in project_ids if same_project(p, project_remote)}
+    qualified = named - bare
+    if any(not same_project(a, b) for a in qualified for b in qualified):
+        return bare
+    return named
 
 
 class Database:
@@ -689,6 +706,8 @@ class Database:
         A rule is stale if it has not appeared in rule_injections across the last
         `window` distinct sessions where get_developer_profile was called. Rules
         with insufficient history (< window sessions total) are not touched.
+        Only global rules decay: a project- or agent-scoped rule cannot be served in
+        most sessions, and the sessions do not record which project they were in.
         """
         with self._conn() as conn:
             # Total distinct sessions in rule_injections for this user
@@ -729,7 +748,7 @@ class Database:
             # sessions before they're eligible for decay).
             all_rules = conn.execute(
                 "SELECT id, confidence, created_at FROM profile_rules"
-                " WHERE user_id = ? AND archived = 0",
+                " WHERE user_id = ? AND archived = 0 AND scope = 'global'",
                 (user_id,),
             ).fetchall()
             stale = []
@@ -1365,11 +1384,35 @@ class Database:
             )
         return rule_id
 
+    @staticmethod
+    def _scope_filter(
+        conn: sqlite3.Connection,
+        user_id: int,
+        project_context: str | None,
+        project_remote: str | None = None,
+    ) -> Callable[[sqlite3.Row], bool]:
+        """Return a test for whether a rule applies in the given project."""
+        if project_context is None:
+            return lambda rule: True
+        ids = conn.execute(
+            "SELECT DISTINCT project_id FROM profile_rules"
+            " WHERE user_id = ? AND archived = 0 AND scope = 'project' AND project_id IS NOT NULL",
+            (user_id,),
+        ).fetchall()
+        projects = _matching_projects(
+            {r["project_id"] for r in ids}, project_context, project_remote
+        )
+        return lambda rule: (
+            rule["scope"] == "global"
+            or (rule["scope"] == "project" and rule["project_id"] in projects)
+        )
+
     def get_rules(
         self,
         user_id: int,
         category: str | None = None,
         project_context: str | None = None,
+        project_remote: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return curated rules for a user.
 
@@ -1379,6 +1422,8 @@ class Database:
         directory name count as the same project), ordered so project-scoped rules sort first
         (highest specificity). project-scoped rules for a different project
         are excluded.
+        ``project_remote`` is the git remote URL when project_context is only the
+        directory name; it tells apart repositories that share a name.
         """
         with self._conn() as conn:
             params: list[Any] = [user_id]
@@ -1394,9 +1439,10 @@ class Database:
                 " confidence DESC, id DESC",
                 params,
             ).fetchall()
+            in_scope = self._scope_filter(conn, user_id, project_context, project_remote)
             results: list[dict[str, Any]] = []
             for row in rows:
-                if not _in_project_scope(row["scope"], row["project_id"], project_context):
+                if not in_scope(row):
                     continue
                 d = dict(row)
                 links = conn.execute(
@@ -1574,9 +1620,10 @@ class Database:
                 "AND archived = 0",
                 params,
             ).fetchall()
+            in_scope = self._scope_filter(conn, user_id, project_context)
             results: list[dict[str, Any]] = []
             for row in rows:
-                if not _in_project_scope(row["scope"], row["project_id"], project_context):
+                if not in_scope(row):
                     continue
                 d = dict(row)
                 links = conn.execute(

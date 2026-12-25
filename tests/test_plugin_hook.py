@@ -68,9 +68,9 @@ def instance():
 
 
 def _run(
-    url: str | None, token: str | None = TOKEN, stdin: str = ""
+    url: str | None, token: str | None = TOKEN, stdin: str = "", project: str = "/tmp/some-project"
 ) -> subprocess.CompletedProcess[str]:
-    env = {"PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": "/tmp/some-project"}
+    env = {"PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": project}
     if url is not None:
         env["CLAUDE_PLUGIN_OPTION_JFYI_URL"] = url
     if token is not None:
@@ -154,3 +154,12 @@ def test_unusable_hook_input_is_ignored(instance, stdin):
     assert CONSTITUTION in result.stdout
     assert "session_id for this session" not in result.stdout
     assert instance.queries[0]["session_id"] == [""]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_origin_is_sent_without_credentials(instance, tmp_path):
+    origin = "https://user:secret@github.com/acme/jfyi.git"
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", origin], check=True)
+    _run(instance, project=str(tmp_path))
+    assert instance.queries[0]["project_remote"] == ["https://github.com/acme/jfyi.git"]

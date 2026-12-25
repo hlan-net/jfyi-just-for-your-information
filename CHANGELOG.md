@@ -7,9 +7,10 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ## [Unreleased] — Rule delivery
 
-- **Project rules reach the plugin when they are scoped by git remote URL**: the plugin identifies a project by directory name, and only an exact match counted. A URL, `owner/repo` and a bare name now match when one is the end of the other; two different owners do not.
+- **Project rules reach the plugin when they are scoped by git remote URL**: the plugin identifies a project by directory name, and only an exact match counted. A URL, `owner/repo` and a bare name now match when one is the end of the other; two different owners do not. The plugin also sends the `origin` URL without credentials. If only a bare name is known and it fits several repositories, their rules are withheld.
 - **Rules delivered by the Claude Code plugin are recorded** (plugin 0.1.5): the SessionStart hook sends the session id, so rule effectiveness, decay and the constitution-size trend also work for plugin-only users. The hook tells the agent the id to pass to the JFYI tools. Downloading `AGENTS.md` records nothing.
-- **The Constitution page shows which rules do not reach agents** because of `JFYI_CONSTITUTION_TOKEN_BUDGET`. New endpoint `GET /api/profile/rules/delivery`.
+- **The Constitution page shows which rules do not reach agents** because of `JFYI_CONSTITUTION_TOKEN_BUDGET`, and in which projects. New endpoint `GET /api/profile/rules/delivery`.
+- **Only global rules decay**: a project- or agent-scoped rule lost confidence for sessions in which it could not be delivered.
 - Rule selection lives in one place (`constitution.py`), shared by the MCP tool, the plugin export and the dashboard.
 
 ## [v2.19.0] — Security and correctness fixes, Streamable HTTP as the advertised default, secret rejection

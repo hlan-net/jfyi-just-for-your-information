@@ -35,10 +35,15 @@ SESSION=""
 if [[ ! -t 0 ]]; then
   INPUT=""
   IFS= read -r -t 2 -d '' INPUT || true
-  SESSION="$(printf '%s' "$INPUT" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
+  SESSION="$(printf '%s' "$INPUT" | LC_ALL=C sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)"
+  [[ "$SESSION" =~ ^[A-Za-z0-9_-]+$ ]] || SESSION=""
 fi
 
-PROJECT="$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")"
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+PROJECT="$(basename "$PROJECT_DIR")"
+# The remote tells apart repositories that share a directory name. Credentials
+# embedded in the URL are removed before it is sent.
+REMOTE="$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null | LC_ALL=C sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@#\1#')"
 ENDPOINT="${BASE}/api/export/agents-md"
 BODY_FILE="$(mktemp)"
 trap 'rm -f "$BODY_FILE"' EXIT
@@ -46,6 +51,7 @@ trap 'rm -f "$BODY_FILE"' EXIT
 if ! STATUS="$(curl -sS --max-time 8 -o "$BODY_FILE" -w '%{http_code}' \
      -H "Authorization: Bearer ${TOKEN}" \
      -G --data-urlencode "project_context=${PROJECT}" \
+     --data-urlencode "project_remote=${REMOTE}" \
      --data-urlencode "session_id=${SESSION}" "$ENDPOINT")"; then
   echo "JFYI: constitution unavailable (could not connect to ${BASE}); continuing without it." >&2
   exit 0

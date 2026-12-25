@@ -712,10 +712,10 @@ def _register_profile_api(app: FastAPI) -> None:
     @app.get("/api/profile/rules/delivery")
     async def get_rule_delivery(current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
         """Which rules the token budget keeps from agents."""
-        from ..constitution import omitted_rule_ids
+        from ..constitution import omitted_rules
 
-        omitted = await asyncio.to_thread(omitted_rule_ids, db, current_user["id"])
-        return {"budget": settings.constitution_token_budget, "omitted_rule_ids": omitted}
+        omitted = await asyncio.to_thread(omitted_rules, db, current_user["id"])
+        return {"budget": settings.constitution_token_budget, "omitted": omitted}
 
     @app.post("/api/profile/rules/validate")
     async def validate_rule(
@@ -1388,24 +1388,36 @@ def _register_export_api(app: FastAPI) -> None:
         current_user: CurrentUser,
         db: DBDep,
         project_context: str | None = None,
+        project_remote: str | None = None,
         session_id: str | None = None,
     ) -> Response:
         """The constitution as Markdown.
 
         The Claude Code plugin passes ``session_id``: the rules are then recorded
-        as delivered to that session. A plain download records nothing.
+        as delivered to that session. A plain download records nothing. It also
+        passes the checkout's git remote as ``project_remote``.
         """
-        from ..constitution import record_delivery, select_rules
+        from starlette.background import BackgroundTask
+
+        from ..constitution import is_session_id, record_delivery, select_rules
         from ..prompt import count_tokens, render_read_only_block
 
         uid = current_user["id"]
         rules, omitted = await asyncio.to_thread(
-            select_rules, db, uid, project_context=project_context
+            select_rules,
+            db,
+            uid,
+            project_context=project_context,
+            project_remote=project_remote,
         )
-        if session_id and rules:
+        response = _agents_md_response(rules, len(omitted), project_context)
+        if is_session_id(session_id) and rules:
             tokens = count_tokens(render_read_only_block(rules))
-            await asyncio.to_thread(record_delivery, db, uid, rules, tokens, session_id)
-        return _agents_md_response(rules, len(omitted), project_context)
+            # After the response: a slow write must not use up the hook's time limit.
+            response.background = BackgroundTask(
+                record_delivery, db, uid, rules, tokens, session_id
+            )
+        return response
 
     @app.get("/api/export/all")
     async def export_all(current_user: CurrentUser, db: DBDep) -> Response:

@@ -6,12 +6,17 @@ the Claude Code plugin reads, and the dashboard, so they cannot disagree.
 
 from __future__ import annotations
 
+import logging
+import re
+import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from .prompt import trim_rules_to_budget
 
 if TYPE_CHECKING:
     from .database import Database
+
+logger = logging.getLogger(__name__)
 
 _SCOPE_RANK = {"project": 0, "agent": 1}
 
@@ -21,6 +26,7 @@ def select_rules(
     user_id: int,
     category: str | None = None,
     project_context: str | None = None,
+    project_remote: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return (delivered, omitted) rules for a session, best first.
 
@@ -29,7 +35,12 @@ def select_rules(
     """
     from .config import settings
 
-    rules = db.get_rules(user_id=user_id, category=category, project_context=project_context)
+    rules = db.get_rules(
+        user_id=user_id,
+        category=category,
+        project_context=project_context,
+        project_remote=project_remote,
+    )
     effectiveness = {
         e["rule_id"]: e["effectiveness_factor"] for e in db.get_rule_effectiveness(user_id)
     }
@@ -50,22 +61,34 @@ def record_delivery(
     token_count: int,
     session_id: str | None,
 ) -> None:
-    """Record what a session received; feeds budget telemetry, effectiveness and decay."""
-    db.record_constitution_snapshot(user_id, len(rules), token_count)
-    if session_id:
-        db.record_rule_injections(user_id, session_id, [r["id"] for r in rules])
+    """Record what a session received; feeds budget telemetry, effectiveness and decay.
 
-
-def omitted_rule_ids(db: Database, user_id: int) -> list[int]:
-    """Ids of rules left out by the token budget.
-
-    Global rules are judged for a session outside any project. Each project's
-    rules are judged for a session in that project, where they rank first.
+    Bookkeeping only: a locked database or a rule deleted meanwhile is logged, never
+    raised, because the session must get its rules regardless.
     """
-    _, omitted = select_rules(db, user_id, project_context="")
-    ids = {r["id"] for r in omitted}
+    try:
+        db.record_constitution_snapshot(user_id, len(rules), token_count)
+        if session_id:
+            db.record_rule_injections(user_id, session_id, [r["id"] for r in rules])
+    except sqlite3.Error:
+        logger.warning("Could not record a rule delivery for user %d", user_id, exc_info=True)
+
+
+def is_session_id(value: str | None) -> bool:
+    """True for an id worth recording; the export route takes it from the query string."""
+    return bool(value and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value))
+
+
+def omitted_rules(db: Database, user_id: int) -> list[dict[str, Any]]:
+    """Rules the token budget leaves out, per kind of session.
+
+    ``project_id`` is None for a session outside any project. Project rules rank
+    first, so a project's session can also lose global rules that others receive.
+    """
     projects = {r["project_id"] for r in db.get_rules(user_id) if r["scope"] == "project"}
-    for project_id in projects - {None, ""}:
-        _, omitted = select_rules(db, user_id, project_context=project_id)
-        ids |= {r["id"] for r in omitted if r["scope"] == "project"}
-    return sorted(ids)
+    result = []
+    for project_id in [None, *sorted(projects - {None, ""})]:
+        _, omitted = select_rules(db, user_id, project_context=project_id or "")
+        if omitted:
+            result.append({"project_id": project_id, "rule_ids": sorted(r["id"] for r in omitted)})
+    return result
