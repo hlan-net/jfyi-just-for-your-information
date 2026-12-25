@@ -1,6 +1,6 @@
 # Token Lifecycle — rotating signing keys and revocable MCP tokens
 
-**Target:** `v2.19.0` (proposed)
+**Target:** `v2.20.0` (proposed)
 **Status:** Planned
 **Tag:** Infrastructure (security of the agent read/write path)
 **Supersedes the "Proposed fix" sections of:** [#73](https://github.com/hlan-net/jfyi-just-for-your-information/issues/73) (revocation), [#74](https://github.com/hlan-net/jfyi-just-for-your-information/issues/74) (key rotation)

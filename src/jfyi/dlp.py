@@ -67,3 +67,56 @@ def redact(text: str) -> tuple[str, list[str]]:
             fired.append(rule_name)
             text = new_text
     return text, fired
+
+
+# Rules whose match means "this is a credential", as opposed to PII (email) that
+# is redacted and stored.
+_SECRET_RULES = frozenset(
+    {
+        "aws_access_key",
+        "github_pat",
+        "anthropic_key",
+        "openai_key",
+        "bearer_token",
+        "jwt",
+        "private_key_pem",
+        "slack_token",
+    }
+)
+
+# Rejection refuses the whole note, so a false positive costs more than it does in
+# redaction. These patterns replace the ones above when deciding on a rejection;
+# text that only the looser pattern matches is still redacted.
+_REJECTION_OVERRIDES: dict[str, re.Pattern[str]] = {
+    # 20+ characters with a digit: "bearer authentication/authorization" is prose.
+    "bearer_token": re.compile(
+        r"Bearer\s+(?=[A-Za-z\-._~+/]*[0-9])[A-Za-z0-9\-._~+/]{20,}=*", re.IGNORECASE
+    ),
+    # Not inside a word: "task-managementsystemredesign" is prose.
+    "openai_key": re.compile(
+        r"\bsk-(?:[A-Za-z0-9]{20,}|(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,})"
+    ),
+    # The header is enough: a key cut off before its END line is still a leak.
+    "private_key_pem": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    # 10+ characters with a digit: "xoxb-based tokens" is prose.
+    "slack_token": re.compile(r"xox[baprs]-(?=[A-Za-z\-]*[0-9])[0-9A-Za-z\-]{10,}"),
+}
+
+_REJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (name, _REJECTION_OVERRIDES.get(name, pattern))
+    for name, pattern in _PATTERNS
+    if name in _SECRET_RULES
+]
+
+
+def find_secrets(*texts: str | None) -> list[str]:
+    """Return the sorted names of credential rules matching any of ``texts``.
+
+    Used by the agent write tools to refuse secret-shaped input outright instead
+    of storing a redacted copy. Matched values are never returned.
+    """
+    return sorted(
+        name
+        for name, pattern in _REJECTION_PATTERNS
+        if any(text and pattern.search(text) for text in texts)
+    )
