@@ -66,8 +66,8 @@ class SynthesizeRequest(BaseModel):
 class SynthesizedNoteItem(BaseModel):
     text: str
     category: str = "general"
-    confidence: float = 0.9
-    source_note_ids: list[int] = []
+    confidence: Confidence = 0.9
+    source_note_ids: list[int] | None = None
 
 
 class SynthesizeApplyRequest(BaseModel):
@@ -87,6 +87,11 @@ class NoteUpdate(BaseModel):
     category: str
     confidence: Confidence
     agent_name: str | None = None
+
+
+class NotesDismiss(BaseModel):
+    note_ids: list[int]
+    dismissed: bool = True
 
 
 class RuleCreate(BaseModel):
@@ -698,6 +703,16 @@ def _register_profile_api(app: FastAPI) -> None:
         if not ok:
             raise HTTPException(status_code=404, detail="Note not found")
 
+    @app.post("/api/profile/notes/dismiss")
+    async def dismiss_notes(
+        body: NotesDismiss, current_user: CurrentUser, db: DBDep
+    ) -> dict[str, Any]:
+        """Set notes aside without deleting them; ``dismissed: false`` restores them."""
+        updated = await asyncio.to_thread(
+            db.set_notes_dismissed, current_user["id"], body.note_ids, body.dismissed
+        )
+        return {"updated": updated}
+
     # ── Rules (curated constitution tier) ─────────────────────────────────────
     @app.get("/api/profile/rules")
     async def get_rules(
@@ -886,10 +901,18 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 api_key=cfg["api_key"],
                 base_url=cfg["base_url"],
             )
+        # Proposals become global rules, so a project's own rule must not hold one back.
+        all_rules = await asyncio.to_thread(db.get_rules, current_user["id"])
+        existing_rules = [r for r in all_rules if r["scope"] == "global"]
         try:
-            synthesized = await synthesizer.synthesize(notes, priorities)
+            synthesized = await synthesizer.synthesize(notes, priorities, existing_rules)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Synthesis failed: {exc}") from exc
+        # The model may repeat an existing rule anyway; the preview flags it.
+        for item in synthesized:
+            item["warnings"] = await asyncio.to_thread(
+                db.validate_rule_candidate, current_user["id"], item["text"]
+            )
 
         return {"synthesized": synthesized, "source_count": len(notes)}
 
@@ -902,6 +925,9 @@ def _register_synthesis_api(app: FastAPI) -> None:
         Notes are sources, rules are conclusions — applying does not touch
         the source notes. Each synthesized item becomes a row in
         `profile_rules` with rule_note_links populated from `source_note_ids`.
+        An item whose source list is empty gets no links: linking it to every
+        selected note would mark notes as used that the rule does not draw from.
+        Only a client that leaves the list out altogether gets all of them.
         """
 
         def _sync_apply() -> int:
@@ -911,12 +937,16 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 rule_text = item.text
                 if settings.dlp_enabled:
                     rule_text, _ = redact(rule_text)
-                per_rule_ids = [nid for nid in item.source_note_ids if nid in allowed]
+                cited = item.source_note_ids
+                if cited is None:
+                    cited = body.source_note_ids
+                per_rule_ids = [nid for nid in cited if nid in allowed]
                 db.add_rule(
                     user_id=current_user["id"],
                     text=rule_text,
                     category=item.category,
-                    source_note_ids=per_rule_ids if per_rule_ids else body.source_note_ids,
+                    source_note_ids=per_rule_ids,
+                    confidence=item.confidence,
                 )
                 added_count += 1
             return added_count
