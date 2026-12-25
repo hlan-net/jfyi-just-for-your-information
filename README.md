@@ -76,7 +76,7 @@ JFYI runs as a single container on port 8080, serving three roles simultaneously
 
 **MCP tools exposed:**
 - `get_developer_profile` — retrieves the developer constitution for injection into context
-- `record_interaction` — logs a prompt/response pair with correction signal
+- `record_interaction` — records whether an output was accepted or corrected, and what was corrected
 - `get_agent_analytics` — returns comparative friction metrics across agents
 - `add_profile_note` — files a raw observation about developer preferences for human curation
 - `recall_journal` — budget-capped semantic recall of past decisions and work history

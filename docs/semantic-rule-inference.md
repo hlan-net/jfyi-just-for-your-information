@@ -21,6 +21,10 @@ The model will be tasked with identifying the *underlying principle* that was vi
 3.  **Prompt Strategy:** Use a structured prompt that asks the LLM to provide a rule text, a category, and a confidence score based on the clarity of the correction.
 4.  **Human-in-the-loop:** Inferred rules are initially stored with a `pending` status or low confidence, allowing the developer to "promote" them to the main constitution via the dashboard.
 
+## As implemented
+
+The agent, not the server, describes the correction: `record_interaction` carries a `correction_summary` (what changed and why) instead of the prompt, the response and a diff. This keeps code out of the database and saves the agent from resending its output. The background engine (`JFYI_INFERENCE_ENABLED`) turns each summary into a low-confidence note for review. Corrections without a summary are skipped.
+
 ## Vibe Value
 
 This reduces the manual overhead of "teaching" the AI. The system learns your preferences organically from your actions, strengthening the "vibe" and alignment without requiring you to stop and write documentation.

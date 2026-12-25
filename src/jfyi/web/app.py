@@ -118,9 +118,10 @@ class RuleUpdate(BaseModel):
 class InteractionCreate(BaseModel):
     agent_name: str
     session_id: str | None = None
-    prompt: str
-    response: str
-    was_corrected: bool = False
+    prompt: str | None = None
+    response: str | None = None
+    correction_summary: str | None = None
+    was_corrected: bool | None = None
     correction_latency_s: float | None = None
     num_edits: int = 0
     model: str | None = None
@@ -996,6 +997,7 @@ def _register_analytics_api(app: FastAPI) -> None:
             session_id=session_id,
             prompt=body.prompt,
             response=body.response,
+            correction_summary=body.correction_summary,
             was_corrected=body.was_corrected,
             correction_latency_s=body.correction_latency_s,
             num_edits=body.num_edits,
