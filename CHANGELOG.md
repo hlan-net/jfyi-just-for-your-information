@@ -5,6 +5,10 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ---
 
+## [Unreleased] — Rule impact
+
+- **Corrections before and after each rule** (`Insights → Trends`): the share of recorded outputs the developer corrected before and after a global rule was added, over equally long periods of at most 30 days. The change is shown once both sides have at least 20 outputs, and coloured only when it is larger than chance would explain. New endpoint `GET /api/developer/rule-impact`.
+
 ## [Unreleased] — Rule delivery
 
 - **Project rules reach the plugin when they are scoped by git remote URL**: the plugin identifies a project by directory name, and only an exact match counted. A URL, `owner/repo` and a bare name now match when one is the end of the other; two different owners do not. The plugin also sends the `origin` URL without credentials. If only a bare name is known and it fits several repositories, their rules are withheld.

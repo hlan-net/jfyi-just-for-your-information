@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
 import uuid
+from bisect import bisect_left
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -839,6 +842,81 @@ class Database:
                 1.0 - d["avg_friction_served"] if d["served_sessions"] > 0 else 1.0, 3
             )
             result.append(d)
+        return result
+
+    def get_rule_impact(
+        self, user_id: int, days: int = 30, min_interactions: int = 20
+    ) -> list[dict[str, Any]]:
+        """Compare the correction rate before and after each global rule was created.
+
+        Both sides cover the same ``window_days``: ``days``, or less when the rule is
+        newer than that or recording began less than that before it. ``change`` is
+        after − before (negative = fewer corrections) and stays None until both sides
+        hold at least ``min_interactions`` interactions. ``significant`` tells whether
+        it exceeds what chance alone would explain (two-proportion z-test, 95%).
+        ``served_sessions`` counts recorded deliveries of the rule.
+
+        Rules created close together share most of their window, so the numbers show a
+        trend, not the effect of one rule. Project rules are left out: interactions do
+        not record a project.
+        """
+        with self._conn() as conn:
+            rules = conn.execute(
+                "SELECT r.id, r.text, r.created_at, (SELECT COUNT(*) FROM rule_injections i"
+                " WHERE i.user_id = r.user_id AND i.rule_id = r.id) AS served_sessions"
+                " FROM profile_rules r"
+                " WHERE r.user_id = ? AND r.archived = 0 AND r.scope = 'global'"
+                " ORDER BY r.created_at DESC, r.id DESC",
+                (user_id,),
+            ).fetchall()
+            # One pass over the interactions, however many rules there are.
+            rows = conn.execute(
+                "SELECT created_at, was_corrected FROM interactions"
+                " WHERE user_id = ? ORDER BY created_at",
+                (user_id,),
+            ).fetchall()
+        times = [r["created_at"] for r in rows]
+        corrected = list(accumulate((r["was_corrected"] for r in rows), initial=0))
+
+        def _side(start: datetime, end: datetime) -> dict[str, Any]:
+            lo = bisect_left(times, start.isoformat())
+            hi = bisect_left(times, end.isoformat())
+            total = hi - lo
+            rate = (corrected[hi] - corrected[lo]) / total if total else None
+            return {"interactions": total, "correction_rate": rate}
+
+        now = datetime.now(UTC)
+        result = []
+        for rule in rules:
+            created = datetime.fromisoformat(rule["created_at"])
+            first = datetime.fromisoformat(times[0]) if times else created
+            window = max(timedelta(), min(timedelta(days=days), now - created, created - first))
+            before = _side(created - window, created)
+            after = _side(created, created + window)
+            n1, n2 = before["interactions"], after["interactions"]
+            change, significant = None, False
+            if min(n1, n2) >= max(min_interactions, 1):
+                p1, p2 = before["correction_rate"], after["correction_rate"]
+                pooled = (p1 * n1 + p2 * n2) / (n1 + n2)
+                error = math.sqrt(pooled * (1 - pooled) * (1 / n1 + 1 / n2))
+                change = round(p2 - p1, 3)
+                significant = abs(p2 - p1) > 1.96 * error
+            for side in (before, after):
+                if side["correction_rate"] is not None:
+                    side["correction_rate"] = round(side["correction_rate"], 3)
+            result.append(
+                {
+                    "rule_id": rule["id"],
+                    "rule_text": rule["text"],
+                    "created_at": rule["created_at"],
+                    "window_days": round(window / timedelta(days=1), 1),
+                    "served_sessions": rule["served_sessions"],
+                    "before": before,
+                    "after": after,
+                    "change": change,
+                    "significant": significant,
+                }
+            )
         return result
 
     # ── Constitution Budget Telemetry ─────────────────────────────────────
