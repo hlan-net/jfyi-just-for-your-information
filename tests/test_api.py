@@ -709,3 +709,86 @@ def test_friction_events_read_runs_off_the_event_loop(client, monkeypatch):
     monkeypatch.setattr(Database, "get_friction_events", recording)
     assert client.get("/api/analytics/friction-events").status_code == 200
     assert calls == [False]
+
+
+# ── Notes Inbox status ────────────────────────────────────────────────────────
+
+
+def _notes_by_id(client) -> dict:
+    return {n["id"]: n for n in client.get("/api/profile/notes").json()}
+
+
+def test_note_status_follows_citing_rules(client):
+    cited, other = _two_notes(client)
+    assert {n["status"] for n in _notes_by_id(client).values()} == {"new"}
+
+    rule_id = client.post(
+        "/api/profile/rules", json={"text": "A rule", "source_note_ids": [cited]}
+    ).json()["id"]
+    notes = _notes_by_id(client)
+    assert (notes[cited]["status"], notes[cited]["rule_count"]) == ("used", 1)
+    assert (notes[other]["status"], notes[other]["rule_count"]) == ("new", 0)
+
+    client.delete(f"/api/profile/rules/{rule_id}")
+    assert _notes_by_id(client)[cited]["status"] == "new"
+
+
+def test_dismiss_and_restore_notes(client):
+    a, b = _two_notes(client)
+    resp = client.post("/api/profile/notes/dismiss", json={"note_ids": [a, 99999]})
+    assert resp.status_code == 200
+    assert resp.json() == {"updated": 1}
+    notes = _notes_by_id(client)
+    assert notes[a]["status"] == "dismissed"
+    assert notes[b]["status"] == "new"
+
+    client.post("/api/profile/notes/dismiss", json={"note_ids": [a], "dismissed": False})
+    assert _notes_by_id(client)[a]["status"] == "new"
+
+
+def test_synthesize_apply_keeps_previewed_confidence(client):
+    note_ids = _two_notes(client)
+    client.post(
+        "/api/profile/notes/synthesize/apply",
+        json={
+            "synthesized": [{"text": "Rule", "confidence": 0.85}],
+            "source_note_ids": note_ids,
+        },
+    )
+    assert client.get("/api/profile/rules").json()[0]["confidence"] == pytest.approx(0.85)
+
+
+def test_synthesize_sends_existing_rules_and_flags_duplicates(client):
+    from unittest.mock import AsyncMock, patch
+
+    from jfyi.llm import LLMResponse
+
+    note_ids = _two_notes(client)
+    client.post("/api/profile/rules", json={"text": "Keep functions small", "category": "style"})
+    client.put("/api/profile/synthesis-config", json={"provider": "server"})
+
+    fake = AsyncMock()
+    fake.complete.return_value = LLMResponse(
+        json.dumps([{"text": "Keep functions small"}, {"text": "Write tests first"}]), 50
+    )
+    with patch("jfyi.synthesizer.create_llm_client", return_value=fake):
+        resp = client.post(
+            "/api/profile/notes/synthesize", json={"note_ids": note_ids, "priorities": {}}
+        )
+    assert resp.status_code == 200, resp.text
+    assert "EXISTING RULES:\n- (style) Keep functions small" in fake.complete.call_args.args[1]
+    repeated, fresh = resp.json()["synthesized"]
+    assert repeated["warnings"][0]["rule_text"] == "Keep functions small"
+    assert fresh["warnings"] == []
+
+
+def test_synthesized_rule_without_sources_leaves_the_notes_new(client):
+    ids = [client.post("/api/profile/notes", json={"text": t}).json()["id"] for t in ("a", "b")]
+    item = {"text": "Rule", "category": "style", "confidence": 0.9, "source_note_ids": []}
+    resp = client.post(
+        "/api/profile/notes/synthesize/apply",
+        json={"synthesized": [item], "source_note_ids": ids},
+    )
+    assert resp.status_code == 201
+    assert client.get("/api/profile/rules").json()[0]["source_note_ids"] == []
+    assert {n["status"] for n in client.get("/api/profile/notes").json()} == {"new"}

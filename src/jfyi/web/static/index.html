@@ -337,8 +337,9 @@
       <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:0.5rem;">
         <h2 style="margin:0;">Notes — raw observations</h2>
         <div style="display:flex;gap:0.5rem;">
-          <button v-if="selectedCount >= 1" @click="showCompose = true" class="btn" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Compose into rule ({{ selectedCount }})</button>
-          <button v-if="notes.length >= 2" @click="showSynthesis = true" class="btn btn-outline" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Synthesize</button>
+          <button v-if="selectedCount >= 1" @click="openCompose" class="btn" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Compose into rule ({{ selectedCount }})</button>
+          <button v-if="selectedCount >= 1 && statusFilter !== 'dismissed'" @click="setDismissed(selectedIds, true)" class="btn btn-outline" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Dismiss ({{ selectedCount }})</button>
+          <button v-if="visibleNotes.length >= 2 && statusFilter !== 'dismissed'" @click="showSynthesis = true" class="btn btn-outline" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Synthesize</button>
         </div>
       </div>
       <p class="desc">Observations agents have filed about how you work. Review them, then promote useful patterns into your <router-link to="/profile">Constitution</router-link> (the curated rules agents see).</p>
@@ -376,10 +377,16 @@
         </div>
       </div>
       <div v-else>
-        <div style="display:flex;gap:0.5rem;margin-bottom:0.5rem;">
+        <div style="display:flex;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem;">
+          <button v-for="f in statusFilters" :key="f.key" @click="setFilter(f.key)" :class="statusFilter === f.key ? 'btn' : 'btn btn-outline'" :aria-pressed="statusFilter === f.key" style="font-size:0.75rem;padding:0.2rem 0.55rem;">{{ f.label }} ({{ statusCounts[f.key] }})</button>
+        </div>
+        <div v-if="visibleNotes.length" style="display:flex;gap:0.5rem;margin-bottom:0.5rem;">
           <button @click="selectAll" class="btn btn-outline" style="font-size:0.75rem;padding:0.2rem 0.55rem;">Select all</button>
           <button @click="clearSelection" class="btn btn-outline" style="font-size:0.75rem;padding:0.2rem 0.55rem;">Clear</button>
         </div>
+        <div v-if="actionError" style="color:var(--red);font-size:0.85rem;margin-bottom:0.5rem;">{{ actionError }}</div>
+        <div v-if="!visibleNotes.length" class="empty" style="padding:1.5rem;">{{ statusFilter === 'new' ? 'Nothing to review. All notes are used or dismissed.' : 'No notes here.' }}</div>
+        <div v-else style="overflow-x:auto;">
         <table style="margin-bottom: 1rem;">
           <thead>
             <tr>
@@ -393,20 +400,26 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="n in notes" :key="n.id">
+            <tr v-for="n in visibleNotes" :key="n.id">
               <td><input type="checkbox" :checked="selected[n.id]" @change="toggle(n.id)" style="cursor:pointer;" /></td>
               <td><span :class="'pill pill-' + categoryColor(n.category)">{{ n.category }}</span></td>
-              <td>{{ n.text }}</td>
+              <td>
+                {{ n.text }}
+                <div v-if="n.rule_count" style="font-size:0.75rem;color:var(--muted);">Used in {{ n.rule_count }} rule{{ n.rule_count === 1 ? '' : 's' }}</div>
+              </td>
               <td>{{ (n.confidence * 100).toFixed(0) }}%</td>
               <td><span :class="n.source === 'synthesized' ? 'pill pill-orange' : n.source === 'manual' ? 'pill pill-purple' : n.source === 'inferred' ? 'pill pill-blue' : 'pill pill-green'">{{ n.source }}</span></td>
               <td style="color: var(--muted); font-size: 0.8rem;">{{ n.agent_name || '—' }}</td>
               <td style="text-align: right; white-space: nowrap;">
-                <button v-if="n.source === 'inferred'" class="btn-sm" style="margin-right:4px;" @click="promoteNote(n.id)" title="Promote to rule">↑ Promote</button>
-                <button class="btn-danger" style="border:none; cursor:pointer;" @click="deleteNote(n.id)">×</button>
+                <button v-if="n.status !== 'dismissed'" class="btn-sm" style="margin-right:4px;" @click="promoteNote(n.id)" title="Promote to rule">↑ Promote</button>
+                <button v-if="n.status !== 'dismissed'" class="btn-sm" style="margin-right:4px;" @click="setDismissed([n.id], true)" title="Set aside without deleting">Dismiss</button>
+                <button v-else class="btn-sm" style="margin-right:4px;" @click="setDismissed([n.id], false)" title="Return to the inbox">Restore</button>
+                <button class="btn-danger" style="border:none; cursor:pointer;" @click="deleteNote(n.id)" title="Delete permanently" aria-label="Delete note">×</button>
               </td>
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </div>
 
@@ -454,7 +467,7 @@
       </div>
     </div>
 
-    <rule-synthesis :show="showSynthesis" :rules="notes" @close="showSynthesis = false" @applied="onApplied" />
+    <rule-synthesis :show="showSynthesis" :rules="visibleNotes" @close="showSynthesis = false" @applied="onApplied" />
   </div>
 </script>
 
@@ -701,21 +714,27 @@
       <!-- Step 3: Preview & apply -->
       <div v-if="step === 3">
         <div style="background:rgba(var(--orange-rgb), 0.1); border-radius:6px; padding:1rem; margin-bottom:1.25rem; border-left:4px solid var(--orange);">
-          <div style="font-weight:600; font-size:1rem; margin-bottom:0.25rem;">Rules drawn</div>
+          <div style="font-weight:600; font-size:1rem; margin-bottom:0.25rem;">Review proposed rules</div>
           <div style="font-size:0.9rem; color:var(--fg);">
-            <strong>{{ synthesized.length }}</strong> rule{{ synthesized.length !== 1 ? 's' : '' }} drawn from <strong>{{ selectedCount }}</strong> source note{{ selectedCount !== 1 ? 's' : '' }}.
-            Source notes remain as evidence and can support additional rules later.
+            <strong>{{ synthesized.length }}</strong> rule{{ synthesized.length !== 1 ? 's' : '' }} proposed from <strong>{{ selectedCount }}</strong> source note{{ selectedCount !== 1 ? 's' : '' }}.
+            <template v-if="synthesized.length">Untick the ones you do not want and edit the wording before saving. Source notes remain as evidence.</template>
+            <template v-else>The selected notes add nothing to your existing rules. You can dismiss them in the inbox.</template>
           </div>
         </div>
 
-        <table style="margin-bottom:1rem;">
-          <thead><tr><th>Category</th><th>Drawn rule</th><th style="width:100px;">Confidence</th></tr></thead>
+        <table v-if="synthesized.length" style="margin-bottom:1rem;">
+          <thead><tr><th style="width:24px;"></th><th>Proposed rule</th><th style="width:100px;">Confidence</th></tr></thead>
           <tbody>
             <tr v-for="(r, i) in synthesized" :key="i">
-              <td><span :class="'pill pill-' + catColor(r.category)">{{ r.category }}</span></td>
-              <td style="line-height:1.5; font-size:0.95rem; padding:0.75rem 0;">
-                {{ r.text }}
-                <div v-if="(r.source_note_ids || []).length" style="margin-top:0.35rem; display:flex; flex-wrap:wrap; gap:3px;">
+              <td style="vertical-align:top;padding-top:1rem;"><input type="checkbox" v-model="r.accepted" :aria-label="'Accept proposed rule ' + (i + 1)" style="width:1rem;height:1rem;cursor:pointer;" /></td>
+              <td :style="{ padding: '0.75rem 0', opacity: r.accepted ? 1 : 0.55 }">
+                <textarea v-model="r.text" rows="2" :aria-label="'Text of proposed rule ' + (i + 1)" style="width:100%;padding:0.4rem 0.6rem;border:1px solid var(--border);border-radius:4px;font:inherit;font-size:0.95rem;line-height:1.5;background:#0d1117;color:var(--text);resize:vertical;"></textarea>
+                <select v-model="r.category" :aria-label="'Category of proposed rule ' + (i + 1)" style="margin-top:0.25rem;padding:0.2rem 0.4rem;border:1px solid var(--border);border-radius:4px;font:inherit;font-size:0.8rem;">
+                  <option v-for="c in categoriesFor(r)" :key="c" :value="c">{{ c }}</option>
+                </select>
+                <div v-for="w in (r.warnings || [])" :key="w.rule_id" style="margin-top:0.35rem;font-size:0.8rem;color:var(--orange);">⚠ {{ (w.similarity * 100).toFixed(0) }}% match with an existing rule: {{ w.rule_text }}</div>
+                <div v-if="!r.source_note_ids.length" style="margin-top:0.35rem;font-size:0.8rem;color:var(--muted);">The model named no source notes, so your notes stay in the inbox.</div>
+                <div v-else style="margin-top:0.35rem; display:flex; flex-wrap:wrap; gap:3px;">
                   <span v-for="nid in r.source_note_ids" :key="nid"
                     style="font-size:0.7rem; color:var(--muted); background:var(--surface); border:1px solid var(--border); border-radius:3px; padding:1px 6px; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
                     :title="noteById[nid] ? noteById[nid].text : '#' + nid">
@@ -737,8 +756,8 @@
         <div v-if="error" style="color:var(--red);font-size:0.85rem;margin-bottom:0.75rem;">{{ error }}</div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
           <button @click="step = 2" class="btn btn-outline" :disabled="applying">Back</button>
-          <button @click="applyRules" class="btn" :disabled="applying">
-            {{ applying ? 'Saving…' : 'Save rules' }}
+          <button @click="applyRules" class="btn" :disabled="applying || !acceptedRules.length">
+            {{ applying ? 'Saving…' : `Save ${acceptedRules.length} rule${acceptedRules.length === 1 ? '' : 's'}` }}
           </button>
         </div>
       </div>
@@ -1352,7 +1371,7 @@
         <div class="kpi">
           <div class="val" style="color:var(--text);">{{ agents.length }}</div>
           <div class="lbl">Agent{{ agents.length === 1 ? '' : 's' }} tracked</div>
-          <div class="sub">{{ notes.length }} note{{ notes.length === 1 ? '' : 's' }} in inbox</div>
+          <div class="sub">{{ newNotes.length }} note{{ newNotes.length === 1 ? '' : 's' }} in inbox</div>
         </div>
       </div>
 
@@ -1410,7 +1429,7 @@
           <!-- Notes inbox preview -->
           <div class="card">
             <div style="display:flex;align-items:baseline;justify-content:space-between;">
-              <h2 style="margin:0;">📬 Notes Inbox<span v-if="notes.length" class="nav-badge">{{ notes.length }}</span></h2>
+              <h2 style="margin:0;">📬 Notes Inbox<span v-if="newNotes.length" class="nav-badge">{{ newNotes.length }}</span></h2>
               <router-link :to="{ path: '/profile', query: { tab: 'notes' } }" class="card-link" style="margin:0;">Review →</router-link>
             </div>
             <div v-if="!inboxPreview.length" class="empty" style="padding:1.5rem;">Inbox is empty — agents file observations here as you work.</div>
@@ -1642,11 +1661,14 @@ const globalState = reactive({
   loading: true
 });
 
+// Notes awaiting review: neither cited by a rule nor dismissed.
+const newNotesOf = (notes) => notes.filter(n => n.status === 'new');
+
 // Refresh the Notes Inbox badge shown in the nav and on the Profile sub-tab.
 async function refreshInboxCount() {
   try {
     const res = await fetch(API + '/api/profile/notes');
-    if (res.ok) globalState.inboxCount = (await res.json()).length;
+    if (res.ok) globalState.inboxCount = newNotesOf(await res.json()).length;
   } catch { /* badge is best-effort */ }
 }
 
@@ -1839,7 +1861,13 @@ const RuleSynthesis = {
       return m;
     });
     const selectAll = () => props.rules.forEach(r => { selected[r.id] = true; });
-    const deselectAll = () => props.rules.forEach(r => { selected[r.id] = false; });
+    // Clears every id, including notes that have since left the current view.
+    const deselectAll = () => Object.keys(selected).forEach(id => { selected[id] = false; });
+    const acceptedRules = computed(() => synthesized.value.filter(r => r.accepted && r.text.trim()));
+    const RULE_CATEGORIES = ['general', 'style', 'architecture', 'testing', 'workflow'];
+    // Keep a category the model made up selectable instead of silently dropping it.
+    const categoriesFor = (r) =>
+      RULE_CATEGORIES.includes(r.suggestedCategory) ? RULE_CATEGORIES : [...RULE_CATEGORIES, r.suggestedCategory];
     const setPriority = (id, stars) => { priorities[id] = stars; };
 
     const useServer = () => {
@@ -1901,10 +1929,19 @@ const RuleSynthesis = {
     });
 
     watch(() => props.show, async (val) => {
-      if (val) { step.value = 1; error.value = ''; synthesized.value = []; await loadServerLlm(); await loadSavedCfg(); }
+      opening += 1;
+      synthesizing.value = false;
+      if (val) { step.value = 1; error.value = ''; synthesized.value = []; deselectAll(); await loadServerLlm(); await loadSavedCfg(); }
     });
 
+    // The model can take a minute. A reply to a dialog closed meanwhile must not land in a
+    // reopened one, so each run remembers which opening it belongs to.
+    let opening = 0;
+    let requestedIds = [];
+
     const runSynthesis = async () => {
+      const run = opening;
+      const noteIds = selectedIds.value;
       synthesizing.value = true;
       error.value = '';
       try {
@@ -1921,20 +1958,25 @@ const RuleSynthesis = {
         Object.assign(savedCfg, { configured: true, has_key: true, provider: cfg.provider, model: cfg.model, base_url: cfg.provider === 'server' ? '' : (resolvedUrl.value || cfg.base_url) });
 
         const prioritiesObj = {};
-        selectedIds.value.forEach(id => { prioritiesObj[id] = priorities[id] || 3; });
+        noteIds.forEach(id => { prioritiesObj[id] = priorities[id] || 3; });
         const synthRes = await fetch(API + '/api/profile/notes/synthesize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ note_ids: selectedIds.value, priorities: prioritiesObj }),
+          body: JSON.stringify({ note_ids: noteIds, priorities: prioritiesObj }),
         });
         if (!synthRes.ok) { const d = await synthRes.json(); throw new Error(d.detail || 'Synthesis failed'); }
         const data = await synthRes.json();
-        synthesized.value = data.synthesized;
+        if (run !== opening) return;
+        requestedIds = noteIds;
+        // Likely duplicates start unticked; everything else is accepted unless the user says no.
+        synthesized.value = data.synthesized.map(r => ({
+          ...r, suggestedCategory: r.category, accepted: !(r.warnings || []).length,
+        }));
         step.value = 3;
       } catch (e) {
-        error.value = e.message || 'Synthesis failed';
+        if (run === opening) error.value = e.message || 'Synthesis failed';
       } finally {
-        synthesizing.value = false;
+        if (run === opening) synthesizing.value = false;
       }
     };
 
@@ -1945,7 +1987,12 @@ const RuleSynthesis = {
         const res = await fetch(API + '/api/profile/notes/synthesize/apply', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ synthesized: synthesized.value, source_note_ids: selectedIds.value }),
+          body: JSON.stringify({
+            synthesized: acceptedRules.value.map(r => ({
+              text: r.text.trim(), category: r.category, confidence: r.confidence, source_note_ids: r.source_note_ids,
+            })),
+            source_note_ids: requestedIds,
+          }),
         });
         if (!res.ok) { const d = await res.json(); throw new Error(d.detail || 'Save failed'); }
         emit('applied');
@@ -1969,7 +2016,7 @@ const RuleSynthesis = {
       synthesizing, applying, synthesized, error,
       selectedCount, catColor, noteById,
       providerChanged, errorHint,
-      selectAll, deselectAll, setPriority, runSynthesis,
+      selectAll, deselectAll, setPriority, runSynthesis, acceptedRules, categoriesFor,
       useServer, useLocalHailo, useLocalOllama, resolvedUrl,
       applyRules, close,
     };
@@ -1984,6 +2031,25 @@ const Notes = {
     const showSynthesis = ref(false);
     const showCompose = ref(false);
     const selected = reactive({});
+    const actionError = ref('');
+    const statusFilters = [
+      { key: 'new', label: 'New' },
+      { key: 'used', label: 'Used' },
+      { key: 'dismissed', label: 'Dismissed' },
+      { key: 'all', label: 'All' },
+    ];
+    const statusFilter = ref('new');
+    const visibleNotes = computed(() =>
+      statusFilter.value === 'all' ? notes.value : notes.value.filter(n => n.status === statusFilter.value)
+    );
+    const statusCounts = computed(() => {
+      const counts = { new: 0, used: 0, dismissed: 0, all: notes.value.length };
+      notes.value.forEach(n => { counts[n.status] += 1; });
+      return counts;
+    });
+    // Selected rows must stay visible, so switching the view drops the selection.
+    const setFilter = (key) => { clearSelection(); statusFilter.value = key; };
+    const COMPOSE_CATEGORIES = new Set(['general', 'style', 'architecture', 'testing', 'workflow']);
     const composeText = ref('');
     const composeCategory = ref('general');
     const composeError = ref('');
@@ -2046,7 +2112,7 @@ const Notes = {
       loading.value = true;
       try {
         const res = await fetch(API + '/api/profile/notes');
-        if (res.ok) { notes.value = await res.json(); globalState.inboxCount = notes.value.length; }
+        if (res.ok) { notes.value = await res.json(); globalState.inboxCount = newNotesOf(notes.value).length; }
       } finally { loading.value = false; }
     };
 
@@ -2056,9 +2122,36 @@ const Notes = {
       if (res.ok) { delete selected[id]; loadNotes(); }
     };
 
-    const promoteNote = (id) => {
-      selected[id] = true;
+    // A single source note is usually close to the rule, so start from its text.
+    const openCompose = () => {
+      const only = selectedIds.value.length === 1 ? noteById(selectedIds.value[0]) : null;
+      composeText.value = only ? only.text : '';
+      composeCategory.value = only && COMPOSE_CATEGORIES.has(only.category) ? only.category : 'general';
+      composeError.value = '';
+      dismissWarnings();
       showCompose.value = true;
+    };
+
+    const promoteNote = (id) => {
+      clearSelection();
+      selected[id] = true;
+      openCompose();
+    };
+
+    const setDismissed = async (ids, dismissed) => {
+      actionError.value = '';
+      try {
+        const res = await fetch(API + '/api/profile/notes/dismiss', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ note_ids: ids, dismissed }),
+        });
+        if (!res.ok) throw new Error(`Could not update notes (HTTP ${res.status})`);
+        ids.forEach(id => { selected[id] = false; });
+        await loadNotes();
+      } catch (e) {
+        actionError.value = e.message || 'Could not update notes';
+      }
     };
 
     const categoryColor = (c) => {
@@ -2069,7 +2162,7 @@ const Notes = {
     const toggle = (id) => { selected[id] = !selected[id]; };
     const selectedIds = computed(() => Object.entries(selected).filter(([, v]) => v).map(([k]) => parseInt(k, 10)));
     const selectedCount = computed(() => selectedIds.value.length);
-    const selectAll = () => { notes.value.forEach(n => { selected[n.id] = true; }); };
+    const selectAll = () => { visibleNotes.value.forEach(n => { selected[n.id] = true; }); };
     const clearSelection = () => { Object.keys(selected).forEach(k => { selected[k] = false; }); };
     const noteById = (id) => notes.value.find(n => n.id === id);
 
@@ -2128,7 +2221,7 @@ const Notes = {
       composeWarningsAcked.value = false;
     };
 
-    const onApplied = () => { showSynthesis.value = false; loadNotes(); };
+    const onApplied = () => { showSynthesis.value = false; clearSelection(); loadNotes(); };
 
     const route = VueRouter.useRoute();
     onMounted(async () => {
@@ -2146,7 +2239,8 @@ const Notes = {
       startInterview, submitInterview,
       selectedIds, selectedCount, categoryColor,
       toggle, selectAll, clearSelection, noteById,
-      deleteNote, promoteNote, composeRule, onApplied,
+      deleteNote, promoteNote, composeRule, onApplied, openCompose, setDismissed, actionError,
+      statusFilters, statusFilter, setFilter, statusCounts, visibleNotes,
       acknowledgeWarnings, dismissWarnings,
     };
   }
@@ -2621,7 +2715,7 @@ const Overview = {
         events.value = Array.isArray(e) ? e : [];
         matches.value = Array.isArray(m) ? m : [];
         journal.value = Array.isArray(j) ? j : [];
-        globalState.inboxCount = notes.value.length;
+        globalState.inboxCount = newNotes.value.length;
       } finally { loading.value = false; }
     };
 
@@ -2635,8 +2729,9 @@ const Overview = {
     const topAgents = computed(() =>
       [...agents.value].sort((x, y) => y.alignment_score - x.alignment_score).slice(0, 3)
     );
+    const newNotes = computed(() => newNotesOf(notes.value));
     const inboxPreview = computed(() =>
-      [...notes.value].sort((x, y) => (y.created_at || '').localeCompare(x.created_at || '')).slice(0, 5)
+      [...newNotes.value].sort((x, y) => (y.created_at || '').localeCompare(x.created_at || '')).slice(0, 5)
     );
     const activity = computed(() => {
       const items = [
@@ -2690,7 +2785,7 @@ const Overview = {
     onMounted(loadAll);
 
     return {
-      loading, summary, budget, rules, notes, agents, trend, journal,
+      loading, summary, budget, rules, notes, newNotes, agents, trend, journal,
       isZeroState, alignment, sessions, topAgents, inboxPreview, activity,
       sparkPoints, sparkPath, sparkArea, sparkLabels,
       corrColor, fmtWhen, catColor: catColorOf, journalTypeColor: journalTypeColorOf,
