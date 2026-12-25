@@ -12,6 +12,7 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -27,7 +28,8 @@ pytestmark = pytest.mark.skipif(
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - http.server API
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
+        self.server.queries.append(parse_qs(query, keep_blank_values=True))
         if path != "/api/export/agents-md":
             self.send_response(404)
             self.end_headers()
@@ -46,24 +48,41 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _Url(str):
+    """The instance URL, carrying the query strings the server received."""
+
+    queries: list[dict[str, list[str]]]
+
+
 @pytest.fixture
 def instance():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.queries = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
+    url = _Url(f"http://127.0.0.1:{server.server_address[1]}")
+    url.queries = server.queries
+    yield url
     server.shutdown()
     server.server_close()
 
 
-def _run(url: str | None, token: str | None = TOKEN) -> subprocess.CompletedProcess[str]:
-    env = {"PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": "/tmp/some-project"}
+def _run(
+    url: str | None, token: str | None = TOKEN, stdin: str = "", project: str = "/tmp/some-project"
+) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": project}
     if url is not None:
         env["CLAUDE_PLUGIN_OPTION_JFYI_URL"] = url
     if token is not None:
         env["CLAUDE_PLUGIN_OPTION_JFYI_TOKEN"] = token
     return subprocess.run(
-        ["bash", str(HOOK)], env=env, capture_output=True, text=True, timeout=30, check=False
+        ["bash", str(HOOK)],
+        env=env,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
 
 
@@ -118,3 +137,29 @@ def test_unconfigured_skips_quietly():
     assert result.returncode == 0
     assert result.stdout == ""
     assert "not configured" in result.stderr
+
+
+def test_session_id_from_hook_input_is_sent_and_shown(instance):
+    hook_input = '{"session_id": "0b1c-42", "hook_event_name": "SessionStart", "source": "startup"}'
+    result = _run(instance, stdin=hook_input)
+    assert result.returncode == 0
+    assert instance.queries[0]["session_id"] == ["0b1c-42"]
+    assert instance.queries[0]["project_context"] == ["some-project"]
+    assert "JFYI session_id for this session: 0b1c-42." in result.stdout
+
+
+@pytest.mark.parametrize("stdin", ["", "not json", '{"session_id": "a b; rm"}'])
+def test_unusable_hook_input_is_ignored(instance, stdin):
+    result = _run(instance, stdin=stdin)
+    assert CONSTITUTION in result.stdout
+    assert "session_id for this session" not in result.stdout
+    assert instance.queries[0]["session_id"] == [""]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_origin_is_sent_without_credentials(instance, tmp_path):
+    origin = "https://user:secret@github.com/acme/jfyi.git"
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", origin], check=True)
+    _run(instance, project=str(tmp_path))
+    assert instance.queries[0]["project_remote"] == ["https://github.com/acme/jfyi.git"]
