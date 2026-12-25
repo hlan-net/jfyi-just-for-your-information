@@ -32,3 +32,12 @@ def test_dismiss_ignores_other_users_notes(tmp_path):
     note_id = db.add_note(other, "Not yours")
     assert db.set_notes_dismissed(user, [note_id]) == 0
     assert db.get_notes(other)[0]["status"] == "new"
+
+
+def test_rule_built_on_a_dismissed_note_takes_it_back_into_use(tmp_path):
+    db = Database(tmp_path / "jfyi.db")
+    user = db.create_user("dev@example.com")
+    note_id = db.add_note(user, "Prefers small functions")
+    db.set_notes_dismissed(user, [note_id])
+    db.add_rule(user, "Keep functions small", source_note_ids=[note_id])
+    assert db.get_notes(user)[0]["status"] == "used"

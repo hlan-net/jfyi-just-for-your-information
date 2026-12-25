@@ -57,7 +57,10 @@ def _format_rules(rules: list[dict], priorities: dict[int, int]) -> str:
 
 def _parse_response(text: str) -> list[dict]:
     # An empty array is a valid answer: the notes add nothing to the existing rules.
-    match = re.search(r"\[\s*\{.*\}\s*\]", text, re.DOTALL) or re.search(r"\[\s*\]", text)
+    # With a "{" in the text, "[]" may be an empty source list in a cut-off reply instead.
+    match = re.search(r"\[\s*\{.*\}\s*\]", text, re.DOTALL)
+    if match is None and "{" not in text:
+        match = re.search(r"\[\s*\]", text)
     data = json.loads(match.group(0)) if match else json.loads(text)
     if not isinstance(data, list):
         raise ValueError("Expected a JSON array from the model")
@@ -69,8 +72,13 @@ def _parse_response(text: str) -> list[dict]:
         body = item.get("text", item.get("rule"))
         if not body:
             continue
-        raw_ids = item.get("source_note_ids", [])
-        source_ids = [int(x) for x in raw_ids if isinstance(x, (int, float))]
+        raw_ids = item.get("source_note_ids")
+        # Small models tend to quote the ids: ["3", "7"].
+        source_ids = [
+            int(x)
+            for x in (raw_ids if isinstance(raw_ids, list) else [])
+            if isinstance(x, int) or (isinstance(x, str) and re.fullmatch(r"[0-9]{1,18}", x))
+        ]
         result.append(
             {
                 "text": str(body),

@@ -780,3 +780,15 @@ def test_synthesize_sends_existing_rules_and_flags_duplicates(client):
     repeated, fresh = resp.json()["synthesized"]
     assert repeated["warnings"][0]["rule_text"] == "Keep functions small"
     assert fresh["warnings"] == []
+
+
+def test_synthesized_rule_without_sources_leaves_the_notes_new(client):
+    ids = [client.post("/api/profile/notes", json={"text": t}).json()["id"] for t in ("a", "b")]
+    item = {"text": "Rule", "category": "style", "confidence": 0.9, "source_note_ids": []}
+    resp = client.post(
+        "/api/profile/notes/synthesize/apply",
+        json={"synthesized": [item], "source_note_ids": ids},
+    )
+    assert resp.status_code == 201
+    assert client.get("/api/profile/rules").json()[0]["source_note_ids"] == []
+    assert {n["status"] for n in client.get("/api/profile/notes").json()} == {"new"}

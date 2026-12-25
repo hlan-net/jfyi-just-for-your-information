@@ -67,7 +67,7 @@ class SynthesizedNoteItem(BaseModel):
     text: str
     category: str = "general"
     confidence: Confidence = 0.9
-    source_note_ids: list[int] = []
+    source_note_ids: list[int] | None = None
 
 
 class SynthesizeApplyRequest(BaseModel):
@@ -900,7 +900,9 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 api_key=cfg["api_key"],
                 base_url=cfg["base_url"],
             )
-        existing_rules = await asyncio.to_thread(db.get_rules, current_user["id"])
+        # Proposals become global rules, so a project's own rule must not hold one back.
+        all_rules = await asyncio.to_thread(db.get_rules, current_user["id"])
+        existing_rules = [r for r in all_rules if r["scope"] == "global"]
         try:
             synthesized = await synthesizer.synthesize(notes, priorities, existing_rules)
         except Exception as exc:
@@ -922,6 +924,9 @@ def _register_synthesis_api(app: FastAPI) -> None:
         Notes are sources, rules are conclusions — applying does not touch
         the source notes. Each synthesized item becomes a row in
         `profile_rules` with rule_note_links populated from `source_note_ids`.
+        An item whose source list is empty gets no links: linking it to every
+        selected note would mark notes as used that the rule does not draw from.
+        Only a client that leaves the list out altogether gets all of them.
         """
 
         def _sync_apply() -> int:
@@ -931,12 +936,15 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 rule_text = item.text
                 if settings.dlp_enabled:
                     rule_text, _ = redact(rule_text)
-                per_rule_ids = [nid for nid in item.source_note_ids if nid in allowed]
+                cited = item.source_note_ids
+                if cited is None:
+                    cited = body.source_note_ids
+                per_rule_ids = [nid for nid in cited if nid in allowed]
                 db.add_rule(
                     user_id=current_user["id"],
                     text=rule_text,
                     category=item.category,
-                    source_note_ids=per_rule_ids if per_rule_ids else body.source_note_ids,
+                    source_note_ids=per_rule_ids,
                     confidence=item.confidence,
                 )
                 added_count += 1

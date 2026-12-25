@@ -1368,6 +1368,10 @@ class Database:
                     "INSERT OR IGNORE INTO rule_note_links (rule_id, note_id) VALUES (?, ?)",
                     (rule_id, note_id),
                 )
+                # Building a rule on a dismissed note takes it back into use.
+                conn.execute(
+                    "UPDATE profile_notes SET dismissed_at = NULL WHERE id = ?", (note_id,)
+                )
         if self._vs:
             self._vs.add(
                 "rules",

@@ -733,7 +733,8 @@
                   <option v-for="c in categoriesFor(r)" :key="c" :value="c">{{ c }}</option>
                 </select>
                 <div v-for="w in (r.warnings || [])" :key="w.rule_id" style="margin-top:0.35rem;font-size:0.8rem;color:var(--orange);">⚠ {{ (w.similarity * 100).toFixed(0) }}% match with an existing rule: {{ w.rule_text }}</div>
-                <div v-if="(r.source_note_ids || []).length" style="margin-top:0.35rem; display:flex; flex-wrap:wrap; gap:3px;">
+                <div v-if="!r.source_note_ids.length" style="margin-top:0.35rem;font-size:0.8rem;color:var(--muted);">The model named no source notes, so your notes stay in the inbox.</div>
+                <div v-else style="margin-top:0.35rem; display:flex; flex-wrap:wrap; gap:3px;">
                   <span v-for="nid in r.source_note_ids" :key="nid"
                     style="font-size:0.7rem; color:var(--muted); background:var(--surface); border:1px solid var(--border); border-radius:3px; padding:1px 6px; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
                     :title="noteById[nid] ? noteById[nid].text : '#' + nid">
@@ -1928,10 +1929,19 @@ const RuleSynthesis = {
     });
 
     watch(() => props.show, async (val) => {
+      opening += 1;
+      synthesizing.value = false;
       if (val) { step.value = 1; error.value = ''; synthesized.value = []; deselectAll(); await loadServerLlm(); await loadSavedCfg(); }
     });
 
+    // The model can take a minute. A reply to a dialog closed meanwhile must not land in a
+    // reopened one, so each run remembers which opening it belongs to.
+    let opening = 0;
+    let requestedIds = [];
+
     const runSynthesis = async () => {
+      const run = opening;
+      const noteIds = selectedIds.value;
       synthesizing.value = true;
       error.value = '';
       try {
@@ -1948,23 +1958,25 @@ const RuleSynthesis = {
         Object.assign(savedCfg, { configured: true, has_key: true, provider: cfg.provider, model: cfg.model, base_url: cfg.provider === 'server' ? '' : (resolvedUrl.value || cfg.base_url) });
 
         const prioritiesObj = {};
-        selectedIds.value.forEach(id => { prioritiesObj[id] = priorities[id] || 3; });
+        noteIds.forEach(id => { prioritiesObj[id] = priorities[id] || 3; });
         const synthRes = await fetch(API + '/api/profile/notes/synthesize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ note_ids: selectedIds.value, priorities: prioritiesObj }),
+          body: JSON.stringify({ note_ids: noteIds, priorities: prioritiesObj }),
         });
         if (!synthRes.ok) { const d = await synthRes.json(); throw new Error(d.detail || 'Synthesis failed'); }
         const data = await synthRes.json();
+        if (run !== opening) return;
+        requestedIds = noteIds;
         // Likely duplicates start unticked; everything else is accepted unless the user says no.
         synthesized.value = data.synthesized.map(r => ({
           ...r, suggestedCategory: r.category, accepted: !(r.warnings || []).length,
         }));
         step.value = 3;
       } catch (e) {
-        error.value = e.message || 'Synthesis failed';
+        if (run === opening) error.value = e.message || 'Synthesis failed';
       } finally {
-        synthesizing.value = false;
+        if (run === opening) synthesizing.value = false;
       }
     };
 
@@ -1979,7 +1991,7 @@ const RuleSynthesis = {
             synthesized: acceptedRules.value.map(r => ({
               text: r.text.trim(), category: r.category, confidence: r.confidence, source_note_ids: r.source_note_ids,
             })),
-            source_note_ids: selectedIds.value,
+            source_note_ids: requestedIds,
           }),
         });
         if (!res.ok) { const d = await res.json(); throw new Error(d.detail || 'Save failed'); }
@@ -2037,7 +2049,7 @@ const Notes = {
     });
     // Selected rows must stay visible, so switching the view drops the selection.
     const setFilter = (key) => { clearSelection(); statusFilter.value = key; };
-    const COMPOSE_CATEGORIES = ['general', 'style', 'architecture', 'testing', 'workflow'];
+    const COMPOSE_CATEGORIES = new Set(['general', 'style', 'architecture', 'testing', 'workflow']);
     const composeText = ref('');
     const composeCategory = ref('general');
     const composeError = ref('');
@@ -2114,7 +2126,7 @@ const Notes = {
     const openCompose = () => {
       const only = selectedIds.value.length === 1 ? noteById(selectedIds.value[0]) : null;
       composeText.value = only ? only.text : '';
-      composeCategory.value = only && COMPOSE_CATEGORIES.includes(only.category) ? only.category : 'general';
+      composeCategory.value = only && COMPOSE_CATEGORIES.has(only.category) ? only.category : 'general';
       composeError.value = '';
       dismissWarnings();
       showCompose.value = true;
@@ -2209,7 +2221,7 @@ const Notes = {
       composeWarningsAcked.value = false;
     };
 
-    const onApplied = () => { showSynthesis.value = false; loadNotes(); };
+    const onApplied = () => { showSynthesis.value = false; clearSelection(); loadNotes(); };
 
     const route = VueRouter.useRoute();
     onMounted(async () => {
