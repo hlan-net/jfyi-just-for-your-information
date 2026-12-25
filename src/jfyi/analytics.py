@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 MIN_VIBE_MATCH_LENGTH = 500
+MAX_CORRECTION_SUMMARY = 1000
 VIBE_CONFIDENCE_BOOST = 0.05
 
 if TYPE_CHECKING:
@@ -101,20 +102,35 @@ class AnalyticsEngine:
         user_id: int,
         agent_name: str,
         session_id: str,
-        prompt: str,
-        response: str,
-        was_corrected: bool = False,
+        prompt: str | None = None,
+        response: str | None = None,
+        was_corrected: bool | None = None,
         correction_latency_s: float | None = None,
         num_edits: int = 0,
         model: str | None = None,
+        correction_summary: str | None = None,
     ) -> FrictionScore:
-        """Record an agent interaction and return its friction score."""
+        """Record an agent interaction and return its friction score.
+
+        ``correction_summary`` says what the developer changed and why. It becomes
+        the friction event's description, and it implies ``was_corrected`` when
+        that is left out. An explicit ``False`` wins: agents fill the summary of an
+        accepted output with "None" or "N/A".
+        """
         from .config import settings
         from .dlp import redact
+        from .prompt import sanitize_rule
+
+        summary = sanitize_rule(correction_summary or "")
+        was_corrected = bool(summary) if was_corrected is None else was_corrected
 
         if settings.dlp_enabled:
-            prompt, _ = redact(prompt)
-            response, _ = redact(response)
+            prompt = redact(prompt)[0] if prompt else prompt
+            response = redact(response)[0] if response else response
+            summary, _ = redact(summary)
+        # Cut last: a secret split by the limit would no longer be recognised.
+        # One line, so that the text cannot pose as a new section of an LLM prompt.
+        summary = " ".join(summary.split())[:MAX_CORRECTION_SUMMARY]
 
         agent_id = self._db.get_or_create_agent(user_id, agent_name, model)
         friction_score, factors = self.compute_friction_score(
@@ -125,8 +141,8 @@ class AnalyticsEngine:
             user_id=user_id,
             agent_id=agent_id,
             session_id=session_id,
-            prompt_hash=self.hash_text(prompt),
-            response_hash=self.hash_text(response),
+            prompt_hash=self.hash_text(prompt) if prompt else None,
+            response_hash=self.hash_text(response) if response else None,
             was_corrected=was_corrected,
             correction_latency_s=correction_latency_s,
             friction_score=friction_score,
@@ -138,21 +154,28 @@ class AnalyticsEngine:
                 user_id=user_id,
                 agent_id=agent_id,
                 event_type="correction",
-                description=(
+                description=summary
+                or (
                     f"Output corrected after {correction_latency_s:.1f}s"
                     if correction_latency_s is not None
                     else "Output corrected"
                 ),
-                context={"factors": factors, "friction_score": friction_score},
+                context={
+                    "factors": factors,
+                    "friction_score": friction_score,
+                    "has_summary": bool(summary),
+                },
                 interaction_id=interaction_id,
             )
-        elif len(response) >= MIN_VIBE_MATCH_LENGTH:
-            # Vibe match: substantive response accepted without correction.
+        elif not response or len(response) >= MIN_VIBE_MATCH_LENGTH:
+            # Vibe match: substantive response accepted without correction. Agents are
+            # asked to record only substantive outputs and to leave the text out, so a
+            # missing response counts; its length is then unknown and stored as 0.
             self._db.add_vibe_match(
                 user_id=user_id,
                 agent_id=agent_id,
                 interaction_id=interaction_id,
-                response_length=len(response),
+                response_length=len(response or ""),
             )
             self._db.boost_rule_confidence(user_id=user_id, delta=VIBE_CONFIDENCE_BOOST)
 

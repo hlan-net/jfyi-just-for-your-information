@@ -50,7 +50,7 @@ ruff check .
 JFYI exposes several high-value tools to AI agents:
 
 1.  `get_developer_profile`: Returns inferred rules about the developer's coding style and architectural preferences.
-2.  `record_interaction`: Logs an agent interaction, including prompts, responses, and whether the output was corrected by the user.
+2.  `record_interaction`: Logs whether the user accepted or corrected an output, and what they corrected.
 3.  `get_agent_analytics`: Provides comparative performance data (friction scores, correction rates) for different AI agents.
 4.  `add_profile_rule`: Allows for manual addition of rules to the developer's profile.
 

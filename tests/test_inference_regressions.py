@@ -22,6 +22,7 @@ def db(tmp_path):
         response="r",
         was_corrected=True,
         correction_latency_s=3.0,
+        correction_summary="Split the change into smaller commits",
     )
     return d
 

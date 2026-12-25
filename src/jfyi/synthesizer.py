@@ -30,7 +30,9 @@ _SYSTEM_PROMPT = (
     "they don't reinforce a pattern.\n"
     "4. Keeping each rule actionable and agent-friendly — one clear instruction per rule.\n"
     "5. Producing fewer rules than the input notes — typically 30–60% the count. A single "
-    "rule may be drawn from many notes.\n\n"
+    "rule may be drawn from many notes.\n"
+    "6. Never repeating or rephrasing a rule listed under EXISTING RULES, when that section is "
+    "present. If the notes add nothing beyond those rules, return an empty array [].\n\n"
     "Output ONLY a JSON array with no preamble, explanation, or markdown fences. "
     "Each element must have exactly four fields:\n"
     '{"text": "...", "category": "...", "confidence": 0.0, "source_note_ids": [1, 2]}\n'
@@ -54,7 +56,11 @@ def _format_rules(rules: list[dict], priorities: dict[int, int]) -> str:
 
 
 def _parse_response(text: str) -> list[dict]:
+    # An empty array is a valid answer: the notes add nothing to the existing rules.
+    # With a "{" in the text, "[]" may be an empty source list in a cut-off reply instead.
     match = re.search(r"\[\s*\{.*\}\s*\]", text, re.DOTALL)
+    if match is None and "{" not in text:
+        match = re.search(r"\[\s*\]", text)
     data = json.loads(match.group(0)) if match else json.loads(text)
     if not isinstance(data, list):
         raise ValueError("Expected a JSON array from the model")
@@ -66,13 +72,18 @@ def _parse_response(text: str) -> list[dict]:
         body = item.get("text", item.get("rule"))
         if not body:
             continue
-        raw_ids = item.get("source_note_ids", [])
-        source_ids = [int(x) for x in raw_ids if isinstance(x, (int, float))]
+        raw_ids = item.get("source_note_ids")
+        # Small models tend to quote the ids: ["3", "7"].
+        source_ids = [
+            int(x)
+            for x in (raw_ids if isinstance(raw_ids, list) else [])
+            if isinstance(x, int) or (isinstance(x, str) and re.fullmatch(r"[0-9]{1,18}", x))
+        ]
         result.append(
             {
                 "text": str(body),
                 "category": str(item.get("category", "general")),
-                "confidence": float(item.get("confidence", 0.9)),
+                "confidence": min(1.0, max(0.0, float(item.get("confidence", 0.9)))),
                 "source_note_ids": source_ids,
             }
         )
@@ -126,10 +137,22 @@ class RuleSynthesizer:
     def client(self) -> LLMClient:
         return self._client
 
-    async def synthesize(self, rules: list[dict], priorities: dict[int, int]) -> list[dict]:
-        """Return synthesized rules as {text, category, confidence, source_note_ids} dicts."""
+    async def synthesize(
+        self,
+        rules: list[dict],
+        priorities: dict[int, int],
+        existing_rules: list[dict] | None = None,
+    ) -> list[dict]:
+        """Return synthesized rules as {text, category, confidence, source_note_ids} dicts.
+
+        ``existing_rules`` is the current constitution; the model is told not to
+        propose those rules again. The result is empty when nothing new was found.
+        """
         if len(rules) < 2:
             raise ValueError("At least 2 rules are required for synthesis.")
         user_message = _format_rules(rules, priorities)
+        if existing_rules:
+            existing = "\n".join(f"- ({r['category']}) {r['text']}" for r in existing_rules)
+            user_message = f"EXISTING RULES:\n{existing}\n\nNOTES:\n{user_message}"
         response = await self._client.complete(_SYSTEM_PROMPT, user_message, max_tokens=2000)
         return _parse_response(response.text)

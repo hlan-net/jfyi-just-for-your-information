@@ -218,3 +218,24 @@ def db(tmp_path):
     d = Database(tmp_path / "test.db")
     d.create_user("user@example.com")
     return d
+
+
+@pytest.mark.parametrize("raw", ["[]", "```json\n[]\n```", "Nothing new: [ ]"])
+def test_parse_response_accepts_empty_result(raw):
+    assert _parse_response(raw) == []
+
+
+def test_parse_response_clamps_confidence():
+    result = _parse_response('[{"text": "a", "confidence": 1.7}, {"text": "b", "confidence": -1}]')
+    assert [r["confidence"] for r in result] == [1.0, 0.0]
+
+
+def test_parse_response_accepts_quoted_ids():
+    raw = json.dumps([{"text": "Test", "source_note_ids": ["3", 7, "x", None]}])
+    assert _parse_response(raw)[0]["source_note_ids"] == [3, 7]
+
+
+def test_parse_response_does_not_read_a_cut_off_reply_as_empty():
+    raw = '[{"text": "Write tests first", "source_note_ids": []}, {"text": "Keep fun'
+    with pytest.raises(ValueError):
+        _parse_response(raw)

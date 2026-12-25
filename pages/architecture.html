@@ -59,7 +59,7 @@
       </tr>
       <tr>
         <td><strong>Analytics</strong></td>
-        <td><code>record_interaction</code> — friction signals after each generation (was_corrected, latency, edit count)</td>
+        <td><code>record_interaction</code> — whether each output was accepted or corrected, and what was corrected</td>
         <td><code>AnalyticsEngine</code> — computes correction rate, friction score, latency aggregates, vibe matches</td>
         <td><code>get_agent_analytics</code> — comparative friction rates by agent model</td>
       </tr>
@@ -95,7 +95,7 @@
   <ol>
     <li>Agent calls <code>get_developer_profile(project_context="myproject")</code> at session start to load the developer's constitution (curated rules) and any project-scoped overrides.</li>
     <li>Agent optionally calls <code>warm_agent()</code> for a Vibe Brief — a synthesised style sample from the developer's best past sessions — to accelerate cold-start alignment.</li>
-    <li>During the session, after each generation, the agent calls <code>record_interaction</code> with the prompt, response, and correction signal (<code>was_corrected</code>, latency, edit count). The analytics engine computes a friction score and updates running aggregates. If the response is long and uncorrected, a vibe match is recorded and relevant rule confidence scores are boosted.</li>
+    <li>During the session, when the developer's reply shows the outcome of a substantive output, the agent calls <code>record_interaction</code> with <code>was_corrected</code> and, for a correction, a <code>correction_summary</code>. The analytics engine computes a friction score and updates running aggregates. If the output was accepted, a vibe match is recorded and relevant rule confidence scores are boosted.</li>
     <li>When the agent observes a pattern worth noting, it files it via <code>add_profile_note</code>. These land in the raw notes tier for human review.</li>
     <li>The background summarizer runs on an interval (default 300 s), distilling recent interactions into episodic summaries that persist across sessions.</li>
     <li>If Semantic Rule Inference is enabled, a separate background engine (default 600 s interval) processes corrected interactions, calls an LLM to identify the violated principle, and files low-confidence inferred notes (confidence=0.3, source='inferred') for the developer to review.</li>

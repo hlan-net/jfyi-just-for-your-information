@@ -42,13 +42,14 @@
 
   <h3><code>record_interaction</code> <span class="badge badge-always-on">always-on</span></h3>
   <p><strong>Token cost:</strong> 120 &nbsp;|&nbsp; <strong>Purpose:</strong> write (raw analytics tier)</p>
-  <p>Records an AI-agent interaction for friction analysis. Call this after each generation to track whether the output was corrected. The analytics engine computes a friction score from <code>was_corrected</code>, <code>correction_latency_s</code>, and <code>num_edits</code>. If the response is long (≥ 500 characters) and uncorrected, a vibe match is also recorded and the confidence of relevant curated rules is boosted.</p>
+  <p>Records an AI-agent interaction for friction analysis. Call it once per substantive output, when the developer's next message shows whether they accepted or corrected it. The analytics engine computes a friction score from <code>was_corrected</code>, <code>correction_latency_s</code>, and <code>num_edits</code>. If the output was accepted, a vibe match is also recorded and the confidence of relevant curated rules is boosted (when <code>response</code> is sent, only if it has at least 500 characters).</p>
   <table>
     <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
     <tbody>
       <tr><td><code>agent_name</code></td><td>string</td><td>Yes</td><td>Name or ID of the AI agent (e.g. <code>'claude-sonnet-4-6'</code>, <code>'gpt-4o'</code>)</td></tr>
-      <tr><td><code>prompt</code></td><td>string</td><td>Yes</td><td>The prompt sent to the agent</td></tr>
-      <tr><td><code>response</code></td><td>string</td><td>Yes</td><td>The agent's full response</td></tr>
+      <tr><td><code>prompt</code></td><td>string</td><td>No</td><td>Only a hash is stored; leave out to save tokens</td></tr>
+      <tr><td><code>correction_summary</code></td><td>string</td><td>No</td><td>What the developer corrected and why, in one or two sentences. Rejected if it contains a credential</td></tr>
+      <tr><td><code>response</code></td><td>string</td><td>No</td><td>Only a hash is stored; leave out to save tokens</td></tr>
       <tr><td><code>session_id</code></td><td>string</td><td>No</td><td>Session identifier; auto-generated UUID if omitted</td></tr>
       <tr><td><code>was_corrected</code></td><td>boolean</td><td>No</td><td>Whether the output was modified within the correction window</td></tr>
       <tr><td><code>correction_latency_s</code></td><td>number</td><td>No</td><td>Seconds between generation and first correction</td></tr>
@@ -59,9 +60,8 @@
   <p><strong>Returns:</strong> Confirmation text with the agent name and computed friction score.</p>
   <pre><code>record_interaction(
   agent_name="claude-sonnet-4-6",
-  prompt="Refactor the auth module",
-  response="...",
-  was_corrected=False,
+  was_corrected=True,
+  correction_summary="Split one large commit into three; wants small, focused commits",
   session_id="my-session-001"
 )</code></pre>
 
