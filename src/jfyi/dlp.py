@@ -45,7 +45,10 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
     (
         "private_key_pem",
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+        # A key cut off before its END line is still a leak: redact to the end of the text.
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+        ),
     ),
     ("slack_token", re.compile(r"xox[baprs]-[0-9A-Za-z\-]+")),
     (

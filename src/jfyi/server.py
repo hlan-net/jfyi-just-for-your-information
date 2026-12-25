@@ -26,10 +26,11 @@ from mcp.types import (
 
 from . import __version__
 from .analytics import AnalyticsEngine
+from .constitution import record_delivery, select_rules
 from .database import Database
 from .llm import create_llm_client
 from .memory import MemoryFacade
-from .prompt import count_tokens, render_read_only_block, trim_rules_to_budget
+from .prompt import count_tokens, render_read_only_block
 from .serializer import PayloadSerializer
 
 logger = logging.getLogger(__name__)
@@ -43,21 +44,40 @@ _serializer = PayloadSerializer()
 _TOOL_CATALOGUE: dict[str, dict[str, Any]] = {
     "record_interaction": {
         "description": (
-            "Record an AI-agent interaction for friction analysis. "
-            "Call this after each generation to track whether the output was corrected."
+            "Record whether the developer accepted or corrected one of your substantive "
+            "outputs. Call it once per output, when the developer's next message shows which "
+            "it was, not right after generating. On a correction set was_corrected=true and "
+            "say in correction_summary what the developer changed and why: that text is what "
+            "their preferences are later learned from. Record accepted outputs too, so that "
+            "the correction rate stays meaningful. Do not resend the prompt or the response."
         ),
         "token_cost": 120,
         "always_on": True,
         "inputSchema": {
             "type": "object",
-            "required": ["agent_name", "prompt", "response"],
+            "required": ["agent_name"],
             "properties": {
                 "agent_name": {
                     "type": "string",
                     "description": "Name/ID of the AI agent (e.g. 'claude-3-7-sonnet', 'gpt-4o').",
                 },
-                "prompt": {"type": "string", "description": "The prompt sent to the agent."},
-                "response": {"type": "string", "description": "The agent's response."},
+                "correction_summary": {
+                    "type": "string",
+                    "description": (
+                        "What the developer corrected and why, in one or two sentences "
+                        "(e.g. 'Replaced mocks with a real database in the tests; wants "
+                        "integration tests over mocks'). Leave it out for accepted outputs. "
+                        "Cut at 1000 characters. No secrets, no code dumps."
+                    ),
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "Optional. Only a hash is stored; leave out to save tokens.",
+                },
+                "response": {
+                    "type": "string",
+                    "description": "Optional. Only a hash is stored; leave out to save tokens.",
+                },
                 "session_id": {
                     "type": "string",
                     "description": "Session identifier. Auto-generated if omitted.",
@@ -78,8 +98,8 @@ _TOOL_CATALOGUE: dict[str, dict[str, Any]] = {
             },
         },
         "example": (
-            'record_interaction(agent_name="claude-sonnet-4-6",'
-            ' prompt="...", response="...", was_corrected=False)'
+            'record_interaction(agent_name="claude-sonnet-4-6", was_corrected=True,'
+            ' correction_summary="Split one large commit into three; wants small, focused commits")'
         ),
     },
     "get_developer_profile": {
@@ -740,8 +760,8 @@ async def dispatch_tool(
         category = arguments.get("category")
         project_context = arguments.get("project_context")
         session_id = arguments.get("session_id")
-        rules = await asyncio.to_thread(
-            db.get_rules, user_id=user_id, category=category, project_context=project_context
+        rules, omitted = await asyncio.to_thread(
+            select_rules, db, user_id, category=category, project_context=project_context
         )
         if not rules:
             return [
@@ -755,25 +775,9 @@ async def dispatch_tool(
                     ),
                 )
             ]
-        from .config import settings
-
-        # Re-sort by confidence × effectiveness so the cap spends budget on
-        # rules that demonstrably reduce work, not just recently reinforced ones.
-        effectiveness_map = {
-            e["rule_id"]: e["effectiveness_factor"]
-            for e in await asyncio.to_thread(db.get_rule_effectiveness, user_id)
-        }
-
-        def _selection_score(r: dict) -> tuple[int, float]:
-            scope_rank = {"project": 0, "agent": 1}.get(r.get("scope", "global"), 2)
-            score = r.get("confidence", 0.5) * effectiveness_map.get(r["id"], 1.0)
-            return (-scope_rank, score)
-
-        rules = sorted(rules, key=_selection_score, reverse=True)
-        rules, omitted = trim_rules_to_budget(rules, settings.constitution_token_budget)
         block = render_read_only_block(rules)
         project_note = f" (+ project rules for '{project_context}')" if project_context else ""
-        omitted_note = f", {omitted} omitted (budget)" if omitted else ""
+        omitted_note = f", {len(omitted)} omitted (budget)" if omitted else ""
         preamble = (
             f"Developer constitution ({len(rules)} rules{project_note}{omitted_note}):\n"
             "Global rules apply throughout this session. Project-scoped rules apply "
@@ -781,24 +785,30 @@ async def dispatch_tool(
         )
         payload = preamble + block
         await asyncio.to_thread(
-            db.record_constitution_snapshot, user_id, len(rules), count_tokens(payload)
+            record_delivery, db, user_id, rules, count_tokens(payload), session_id
         )
-        if session_id:
-            await asyncio.to_thread(
-                db.record_rule_injections, user_id, session_id, [r["id"] for r in rules]
-            )
         return [TextContent(type="text", text=payload)]
 
     if name == "record_interaction":
+        from .config import settings
+        from .dlp import find_secrets, redact
+
+        summary = arguments.get("correction_summary")
+        notice = ""
+        if summary and settings.dlp_enabled:
+            if secrets := find_secrets(summary):
+                return _secret_rejection("record_interaction", secrets)
+            notice = _dlp_notice(redact(summary)[1])
         session_id = arguments.get("session_id") or str(uuid.uuid4())
         friction = await asyncio.to_thread(
             analytics.record_interaction,
             user_id=user_id,
             agent_name=arguments["agent_name"],
             session_id=session_id,
-            prompt=arguments["prompt"],
-            response=arguments["response"],
-            was_corrected=arguments.get("was_corrected", False),
+            prompt=arguments.get("prompt"),
+            response=arguments.get("response"),
+            correction_summary=summary,
+            was_corrected=arguments.get("was_corrected"),
             correction_latency_s=arguments.get("correction_latency_s"),
             num_edits=arguments.get("num_edits", 0),
             model=arguments.get("model"),
@@ -810,7 +820,10 @@ async def dispatch_tool(
             "factors": friction.factors,
         }
         return [
-            TextContent(type="text", text=f"Interaction recorded.\n{_serializer.dumps(payload)}")
+            TextContent(
+                type="text",
+                text=f"Interaction recorded.{notice}\n{_serializer.dumps(payload)}",
+            )
         ]
 
     if name == "get_agent_analytics":

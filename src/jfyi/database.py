@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import sqlite3
 import uuid
 from bisect import bisect_left
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import accumulate
@@ -22,11 +24,54 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _project_path(project: str) -> list[str]:
+    """Split a git remote URL, ``owner/repo`` or directory name into comparable segments."""
+    path = project.strip().lower().rstrip("/").removesuffix(".git")
+    path, had_scheme = re.subn(r"^[a-z][a-z0-9+.-]*://", "", path)
+    path = path.rsplit("@", 1)[-1]
+    if had_scheme:
+        path = re.sub(r"^([^/:]+):\d+(?=/)", r"\1", path)  # host:port
+    path = path.removeprefix("www.").replace(":", "/")
+    return [segment for segment in path.split("/") if segment]
+
+
+def same_project(a: str, b: str) -> bool:
+    """True when two project identifiers can name the same project.
+
+    The shorter one must match the end of the longer one, so ``jfyi`` matches
+    ``https://github.com/acme/jfyi.git`` but two different owners do not match.
+    """
+    pa, pb = _project_path(a), _project_path(b)
+    if not pa or not pb:
+        return False
+    # zip stops at the shorter path, so this compares the segments both have.
+    return all(x == y for x, y in zip(reversed(pa), reversed(pb), strict=False))
+
+
+def _matching_projects(
+    project_ids: set[str], project_context: str, project_remote: str | None
+) -> set[str]:
+    """The stored project ids that name the session's project.
+
+    With a git remote, the directory name only matches ids that are bare names too.
+    Without one, a bare name that fits several different repositories is ambiguous,
+    and their rules are withheld: one client's rules must not reach another's project.
+    """
+    named = {p for p in project_ids if same_project(p, project_context)}
+    bare = {p for p in named if len(_project_path(p)) == 1}
+    if project_remote:
+        return bare | {p for p in project_ids if same_project(p, project_remote)}
+    qualified = named - bare
+    if any(not same_project(a, b) for a in qualified for b in qualified):
+        return bare
+    return named
+
+
 class Database:
     """SQLite database manager for JFYI persistent state."""
 
     # PRAGMA user_version after all migrations have run.
-    SCHEMA_VERSION = 17
+    SCHEMA_VERSION = 18
 
     def __init__(self, db_path: Path, vector_store: VectorStore | None = None) -> None:
         self.db_path = db_path
@@ -630,6 +675,22 @@ class Database:
                 conn.rollback()
                 raise
 
+        if version < 18:
+            # Inbox status: a note the developer has reviewed and set aside.
+            # "Used" is not stored — rule_note_links already says so. Column and
+            # version bump commit together, so an interrupted start-up retries.
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(profile_notes)")}
+                if "dismissed_at" not in columns:
+                    conn.execute("ALTER TABLE profile_notes ADD COLUMN dismissed_at TEXT")
+                conn.execute("PRAGMA user_version = 18")
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
     def _run_migrations(self) -> None:
         """Apply forward-only, idempotent schema migrations tracked by PRAGMA user_version."""
         with self._conn() as conn:
@@ -664,6 +725,8 @@ class Database:
         A rule is stale if it has not appeared in rule_injections across the last
         `window` distinct sessions where get_developer_profile was called. Rules
         with insufficient history (< window sessions total) are not touched.
+        Only global rules decay: a project- or agent-scoped rule cannot be served in
+        most sessions, and the sessions do not record which project they were in.
         """
         with self._conn() as conn:
             # Total distinct sessions in rule_injections for this user
@@ -704,7 +767,7 @@ class Database:
             # sessions before they're eligible for decay).
             all_rules = conn.execute(
                 "SELECT id, confidence, created_at FROM profile_rules"
-                " WHERE user_id = ? AND archived = 0",
+                " WHERE user_id = ? AND archived = 0 AND scope = 'global'",
                 (user_id,),
             ).fetchall()
             stale = []
@@ -1269,19 +1332,48 @@ class Database:
         return note_id
 
     def get_notes(self, user_id: int, category: str | None = None) -> list[dict[str, Any]]:
+        """Return a user's notes with their inbox status.
+
+        ``rule_count`` is the number of active rules citing the note. ``status``
+        is "dismissed" when the developer set the note aside, else "used" when at
+        least one active rule cites it, else "new". Deleting the last citing rule
+        therefore puts the note back in the inbox.
+        """
+        params: list[Any] = [user_id]
+        category_clause = ""
+        if category:
+            category_clause = " AND n.category = ?"
+            params.append(category)
         with self._conn() as conn:
-            if category:
-                rows = conn.execute(
-                    "SELECT * FROM profile_notes WHERE user_id = ? AND category = ? "
-                    "ORDER BY confidence DESC",
-                    (user_id, category),
-                ).fetchall()
+            rows = conn.execute(
+                "SELECT n.*, (SELECT COUNT(*) FROM rule_note_links l"
+                " JOIN profile_rules r ON r.id = l.rule_id AND r.archived = 0"
+                " WHERE l.note_id = n.id) AS rule_count"
+                " FROM profile_notes n WHERE n.user_id = ?"
+                + category_clause
+                + " ORDER BY n.confidence DESC",
+                params,
+            ).fetchall()
+        notes = [dict(r) for r in rows]
+        for note in notes:
+            if note["dismissed_at"]:
+                note["status"] = "dismissed"
             else:
-                rows = conn.execute(
-                    "SELECT * FROM profile_notes WHERE user_id = ? ORDER BY confidence DESC",
-                    (user_id,),
-                ).fetchall()
-            return [dict(r) for r in rows]
+                note["status"] = "used" if note["rule_count"] else "new"
+        return notes
+
+    def set_notes_dismissed(self, user_id: int, note_ids: list[int], dismissed: bool = True) -> int:
+        """Set notes aside, or return them to the inbox. Returns the number of notes matched.
+
+        Ids that do not belong to the user are ignored.
+        """
+        dismissed_at = datetime.now(UTC).isoformat() if dismissed else None
+        with self._conn() as conn:
+            cur = conn.executemany(
+                "UPDATE profile_notes SET dismissed_at = ? WHERE id = ? AND user_id = ?",
+                [(dismissed_at, note_id, user_id) for note_id in dict.fromkeys(note_ids)],
+            )
+            return max(cur.rowcount, 0)
 
     def get_synthesis_config(self, user_id: int) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -1401,6 +1493,10 @@ class Database:
                     "INSERT OR IGNORE INTO rule_note_links (rule_id, note_id) VALUES (?, ?)",
                     (rule_id, note_id),
                 )
+                # Building a rule on a dismissed note takes it back into use.
+                conn.execute(
+                    "UPDATE profile_notes SET dismissed_at = NULL WHERE id = ?", (note_id,)
+                )
         if self._vs:
             self._vs.add(
                 "rules",
@@ -1415,27 +1511,49 @@ class Database:
             )
         return rule_id
 
+    @staticmethod
+    def _scope_filter(
+        conn: sqlite3.Connection,
+        user_id: int,
+        project_context: str | None,
+        project_remote: str | None = None,
+    ) -> Callable[[sqlite3.Row], bool]:
+        """Return a test for whether a rule applies in the given project."""
+        if project_context is None:
+            return lambda rule: True
+        ids = conn.execute(
+            "SELECT DISTINCT project_id FROM profile_rules"
+            " WHERE user_id = ? AND archived = 0 AND scope = 'project' AND project_id IS NOT NULL",
+            (user_id,),
+        ).fetchall()
+        projects = _matching_projects(
+            {r["project_id"] for r in ids}, project_context, project_remote
+        )
+        return lambda rule: (
+            rule["scope"] == "global"
+            or (rule["scope"] == "project" and rule["project_id"] in projects)
+        )
+
     def get_rules(
         self,
         user_id: int,
         category: str | None = None,
         project_context: str | None = None,
+        project_remote: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return curated rules for a user.
 
         Without project_context, returns all non-archived rules (backward
         compatible). With project_context, returns global rules plus rules
-        whose project_id matches, ordered so project-scoped rules sort first
+        whose project_id matches (a git remote URL and a bare repository or
+        directory name count as the same project), ordered so project-scoped rules sort first
         (highest specificity). project-scoped rules for a different project
         are excluded.
+        ``project_remote`` is the git remote URL when project_context is only the
+        directory name; it tells apart repositories that share a name.
         """
         with self._conn() as conn:
             params: list[Any] = [user_id]
-            scope_clause = ""
-            if project_context is not None:
-                scope_clause = " AND (scope = 'global' OR (scope = 'project' AND project_id = ?))"
-                params.append(project_context)
-
             category_clause = ""
             if category:
                 category_clause = " AND category = ?"
@@ -1443,14 +1561,16 @@ class Database:
 
             rows = conn.execute(
                 "SELECT * FROM profile_rules WHERE user_id = ? AND archived = 0"
-                + scope_clause
                 + category_clause
                 + " ORDER BY CASE scope WHEN 'project' THEN 0 WHEN 'agent' THEN 1 ELSE 2 END,"
                 " confidence DESC, id DESC",
                 params,
             ).fetchall()
+            in_scope = self._scope_filter(conn, user_id, project_context, project_remote)
             results: list[dict[str, Any]] = []
             for row in rows:
+                if not in_scope(row):
+                    continue
                 d = dict(row)
                 links = conn.execute(
                     "SELECT note_id FROM rule_note_links WHERE rule_id = ? ORDER BY note_id",
@@ -1622,17 +1742,16 @@ class Database:
         placeholders = ",".join("?" * len(ids))
         with self._conn() as conn:
             params: list[Any] = [*ids, user_id]
-            scope_clause = ""
-            if project_context is not None:
-                scope_clause = " AND (scope = 'global' OR (scope = 'project' AND project_id = ?))"
-                params.append(project_context)
             rows = conn.execute(
                 f"SELECT * FROM profile_rules WHERE id IN ({placeholders}) AND user_id=? "
-                "AND archived = 0" + scope_clause,
+                "AND archived = 0",
                 params,
             ).fetchall()
+            in_scope = self._scope_filter(conn, user_id, project_context)
             results: list[dict[str, Any]] = []
             for row in rows:
+                if not in_scope(row):
+                    continue
                 d = dict(row)
                 links = conn.execute(
                     "SELECT note_id FROM rule_note_links WHERE rule_id = ? ORDER BY note_id",

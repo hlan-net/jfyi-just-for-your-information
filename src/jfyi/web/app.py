@@ -68,8 +68,8 @@ class SynthesizeRequest(BaseModel):
 class SynthesizedNoteItem(BaseModel):
     text: str
     category: str = "general"
-    confidence: float = 0.9
-    source_note_ids: list[int] = []
+    confidence: Confidence = 0.9
+    source_note_ids: list[int] | None = None
 
 
 class SynthesizeApplyRequest(BaseModel):
@@ -89,6 +89,11 @@ class NoteUpdate(BaseModel):
     category: str
     confidence: Confidence
     agent_name: str | None = None
+
+
+class NotesDismiss(BaseModel):
+    note_ids: list[int]
+    dismissed: bool = True
 
 
 class RuleCreate(BaseModel):
@@ -115,9 +120,10 @@ class RuleUpdate(BaseModel):
 class InteractionCreate(BaseModel):
     agent_name: str
     session_id: str | None = None
-    prompt: str
-    response: str
-    was_corrected: bool = False
+    prompt: str | None = None
+    response: str | None = None
+    correction_summary: str | None = None
+    was_corrected: bool | None = None
     correction_latency_s: float | None = None
     num_edits: int = 0
     model: str | None = None
@@ -699,6 +705,16 @@ def _register_profile_api(app: FastAPI) -> None:
         if not ok:
             raise HTTPException(status_code=404, detail="Note not found")
 
+    @app.post("/api/profile/notes/dismiss")
+    async def dismiss_notes(
+        body: NotesDismiss, current_user: CurrentUser, db: DBDep
+    ) -> dict[str, Any]:
+        """Set notes aside without deleting them; ``dismissed: false`` restores them."""
+        updated = await asyncio.to_thread(
+            db.set_notes_dismissed, current_user["id"], body.note_ids, body.dismissed
+        )
+        return {"updated": updated}
+
     # ── Rules (curated constitution tier) ─────────────────────────────────────
     @app.get("/api/profile/rules")
     async def get_rules(
@@ -710,6 +726,14 @@ def _register_profile_api(app: FastAPI) -> None:
         return db.get_rules(
             user_id=current_user["id"], category=category, project_context=project_context
         )
+
+    @app.get("/api/profile/rules/delivery")
+    async def get_rule_delivery(current_user: CurrentUser, db: DBDep) -> dict[str, Any]:
+        """Which rules the token budget keeps from agents."""
+        from ..constitution import omitted_rules
+
+        omitted = await asyncio.to_thread(omitted_rules, db, current_user["id"])
+        return {"budget": settings.constitution_token_budget, "omitted": omitted}
 
     @app.post("/api/profile/rules/validate")
     async def validate_rule(
@@ -887,10 +911,18 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 api_key=cfg["api_key"],
                 base_url=cfg["base_url"],
             )
+        # Proposals become global rules, so a project's own rule must not hold one back.
+        all_rules = await asyncio.to_thread(db.get_rules, current_user["id"])
+        existing_rules = [r for r in all_rules if r["scope"] == "global"]
         try:
-            synthesized = await synthesizer.synthesize(notes, priorities)
+            synthesized = await synthesizer.synthesize(notes, priorities, existing_rules)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Synthesis failed: {exc}") from exc
+        # The model may repeat an existing rule anyway; the preview flags it.
+        for item in synthesized:
+            item["warnings"] = await asyncio.to_thread(
+                db.validate_rule_candidate, current_user["id"], item["text"]
+            )
 
         return {"synthesized": synthesized, "source_count": len(notes)}
 
@@ -903,6 +935,9 @@ def _register_synthesis_api(app: FastAPI) -> None:
         Notes are sources, rules are conclusions — applying does not touch
         the source notes. Each synthesized item becomes a row in
         `profile_rules` with rule_note_links populated from `source_note_ids`.
+        An item whose source list is empty gets no links: linking it to every
+        selected note would mark notes as used that the rule does not draw from.
+        Only a client that leaves the list out altogether gets all of them.
         """
 
         def _sync_apply() -> int:
@@ -912,12 +947,16 @@ def _register_synthesis_api(app: FastAPI) -> None:
                 rule_text = item.text
                 if settings.dlp_enabled:
                     rule_text, _ = redact(rule_text)
-                per_rule_ids = [nid for nid in item.source_note_ids if nid in allowed]
+                cited = item.source_note_ids
+                if cited is None:
+                    cited = body.source_note_ids
+                per_rule_ids = [nid for nid in cited if nid in allowed]
                 db.add_rule(
                     user_id=current_user["id"],
                     text=rule_text,
                     category=item.category,
-                    source_note_ids=per_rule_ids if per_rule_ids else body.source_note_ids,
+                    source_note_ids=per_rule_ids,
+                    confidence=item.confidence,
                 )
                 added_count += 1
             return added_count
@@ -968,6 +1007,7 @@ def _register_analytics_api(app: FastAPI) -> None:
             session_id=session_id,
             prompt=body.prompt,
             response=body.response,
+            correction_summary=body.correction_summary,
             was_corrected=body.was_corrected,
             correction_latency_s=body.correction_latency_s,
             num_edits=body.num_edits,
@@ -1392,26 +1432,36 @@ def _register_export_api(app: FastAPI) -> None:
         current_user: CurrentUser,
         db: DBDep,
         project_context: str | None = None,
+        project_remote: str | None = None,
+        session_id: str | None = None,
     ) -> Response:
-        from ..config import settings
-        from ..prompt import trim_rules_to_budget
+        """The constitution as Markdown.
+
+        The Claude Code plugin passes ``session_id``: the rules are then recorded
+        as delivered to that session. A plain download records nothing. It also
+        passes the checkout's git remote as ``project_remote``.
+        """
+        from starlette.background import BackgroundTask
+
+        from ..constitution import is_session_id, record_delivery, select_rules
+        from ..prompt import count_tokens, render_read_only_block
 
         uid = current_user["id"]
-        rules = await asyncio.to_thread(db.get_rules, user_id=uid, project_context=project_context)
-        emap = {
-            e["rule_id"]: e["effectiveness_factor"]
-            for e in await asyncio.to_thread(db.get_rule_effectiveness, uid)
-        }
-        rules = sorted(
-            rules,
-            key=lambda r: (
-                -{"project": 0, "agent": 1}.get(r.get("scope", "global"), 2),
-                r.get("confidence", 0.5) * emap.get(r["id"], 1.0),
-            ),
-            reverse=True,
+        rules, omitted = await asyncio.to_thread(
+            select_rules,
+            db,
+            uid,
+            project_context=project_context,
+            project_remote=project_remote,
         )
-        rules, omitted = trim_rules_to_budget(rules, settings.constitution_token_budget)
-        return _agents_md_response(rules, omitted, project_context)
+        response = _agents_md_response(rules, len(omitted), project_context)
+        if is_session_id(session_id) and rules:
+            tokens = count_tokens(render_read_only_block(rules))
+            # After the response: a slow write must not use up the hook's time limit.
+            response.background = BackgroundTask(
+                record_delivery, db, uid, rules, tokens, session_id
+            )
+        return response
 
     @app.get("/api/export/all")
     async def export_all(current_user: CurrentUser, db: DBDep) -> Response:

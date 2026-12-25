@@ -17,7 +17,7 @@ The MCP surface is shaped the same way at every tier. The agent **writes raw obs
 | Tier | Agent writes (raw) | Curator | Agent reads (curated) |
 |------|---------------------|---------|------------------------|
 | **Profile** | `add_profile_note` — observations about the user's preferences, captured opportunistically during work | Human in `/notes` UX (composes notes into rules; deletes noise) | `get_developer_profile` — the curated rules constitution |
-| **Analytics** | `record_interaction` — friction signals after each generation | `AnalyticsEngine` (`src/jfyi/analytics.py`) — computes correction rate, friction score, latency aggregates | `get_agent_analytics` — comparative friction by agent |
+| **Analytics** | `record_interaction` — whether the developer accepted or corrected an output, and what they corrected | `AnalyticsEngine` (`src/jfyi/analytics.py`) — computes correction rate, friction score, latency aggregates | `get_agent_analytics` — comparative friction by agent |
 | **Episodic** | (background summarizer writes; agents do not write directly) | Background summarizer — distills sessions into summaries | `recall_episodic` — session summaries on demand |
 | **Journal** | `add_journal_note` — observations and decisions about how the developer works with agents (optionally scoped by `project_id`) | Human in `Insights → Journal` UX (reviews, rewrites, deletes; daily digest engine from v2.18.0) | `recall_journal` — at most 3 curated entries within a 1,000-token cap |
 
