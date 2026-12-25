@@ -1034,18 +1034,21 @@
       <!-- Corrections before and after each rule -->
       <div class="card" v-if="ruleImpact.rules.length">
         <h2 style="margin:0 0 0.5rem;">Corrections Before and After Each Rule</h2>
-        <p class="desc">Share of recorded outputs you corrected in the {{ ruleImpact.days }} days before and after a global rule was added. It shows a trend, not proof: other rules and changes in your work affect it too. A change is shown once both sides have at least {{ ruleImpact.min_interactions }} outputs.</p>
+        <p class="desc">Share of recorded outputs you corrected before and after a rule was added, over equally long periods of at most {{ ruleImpact.days }} days. It lists your current global rules and shows a trend, not proof: other rules and changes in your work affect it too, and a rule added after a run of corrections tends to look good on its own. A change is shown once both sides have at least {{ ruleImpact.min_interactions }} outputs, and coloured only when it is larger than chance would explain.</p>
         <div style="overflow-x:auto;">
         <table>
-          <thead><tr><th>Rule</th><th>Added</th><th>Before</th><th>After</th><th>Change</th></tr></thead>
+          <thead><tr><th>Rule</th><th>Added</th><th>Period</th><th>Before</th><th>After</th><th>Change</th></tr></thead>
           <tbody>
             <tr v-for="r in ruleImpact.rules" :key="r.rule_id">
               <td style="min-width:200px;">{{ r.rule_text }}</td>
               <td style="white-space:nowrap;">{{ r.created_at.slice(0, 10) }}</td>
+              <td style="white-space:nowrap;">{{ r.window_days }} d</td>
               <td v-for="side in [r.before, r.after]" style="white-space:nowrap;">{{ side.correction_rate == null ? '—' : (side.correction_rate * 100).toFixed(0) + '%' }} <span style="color:var(--muted);font-size:0.8rem;">of {{ side.interactions }}</span></td>
               <td style="white-space:nowrap;">
-                <span v-if="r.change == null" style="color:var(--muted);font-size:0.85rem;">Not enough data</span>
-                <span v-else :style="{color: r.change < 0 ? 'var(--green)' : r.change > 0 ? 'var(--red)' : 'var(--muted)'}">{{ r.change > 0 ? '+' : '' }}{{ (r.change * 100).toFixed(0) }} pp</span>
+                <span v-if="!r.served_sessions" style="color:var(--muted);font-size:0.85rem;">No recorded delivery</span>
+                <span v-else-if="r.change == null" style="color:var(--muted);font-size:0.85rem;">Not enough data</span>
+                <span v-else-if="!r.significant" style="color:var(--muted);">{{ impactLabel(r.change) }} (within chance)</span>
+                <span v-else :style="{color: r.change < 0 ? 'var(--green)' : 'var(--red)'}">{{ impactLabel(r.change) }}</span>
               </td>
             </tr>
           </tbody>
@@ -2554,10 +2557,21 @@ const DeveloperAnalytics = {
         frictionClusters.value = Array.isArray(fc) ? fc : [];
         constitutionBudget.value = cb ?? { rule_count: 0, token_count: 0, trend: [] };
         ruleEffectiveness.value = Array.isArray(re) ? re : [];
-        const impact = await fetch(API + '/api/developer/rule-impact');
-        if (impact.ok) ruleImpact.value = await impact.json();
         retirementQueue.value = Array.isArray(rq) ? rq : [];
       } finally { loading.value = false; }
+    };
+
+    // Loaded on its own, so that a failure here cannot take the rest of the page with it.
+    const loadImpact = async () => {
+      try {
+        const res = await fetch(API + '/api/developer/rule-impact');
+        if (res.ok) ruleImpact.value = await res.json();
+      } catch (e) { console.warn('Rule impact not loaded', e); }
+    };
+    // Rounded before the sign is chosen, so a tiny change reads "0 pp", not "-0 pp".
+    const impactLabel = (change) => {
+      const points = Math.round(change * 100) || 0;
+      return `${points > 0 ? '+' : ''}${points} pp`;
     };
 
     const loadTrend = async () => {
@@ -2578,12 +2592,12 @@ const DeveloperAnalytics = {
       } finally { decayRunning.value = false; }
     };
 
-    onMounted(loadAll);
+    onMounted(() => { loadAll(); loadImpact(); });
 
     return {
       loading, summary, trend, frictionByAgent, latencyDist, ruleConfidence, ruleAccum,
       vibeMatches, frictionClusters, constitutionBudget,
-      ruleEffectiveness, ruleImpact, retirementQueue, retirementThreshold, decayRunning, runDecay,
+      ruleEffectiveness, ruleImpact, impactLabel, retirementQueue, retirementThreshold, decayRunning, runDecay,
       trendDays, accumWeeks, tY,
       trendPoints, trendPath, trendArea, trendXLabels,
       budgetPoints, budgetPath, budgetArea, bY, budgetGridlines,

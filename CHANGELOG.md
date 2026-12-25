@@ -7,7 +7,7 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ## [Unreleased] — Rule impact
 
-- **Corrections before and after each rule** (`Insights → Trends`): the share of recorded outputs the developer corrected in the 30 days before and after a global rule was added. The change is shown once both sides have at least 20 outputs. New endpoint `GET /api/developer/rule-impact`.
+- **Corrections before and after each rule** (`Insights → Trends`): the share of recorded outputs the developer corrected before and after a global rule was added, over equally long periods of at most 30 days. The change is shown once both sides have at least 20 outputs, and coloured only when it is larger than chance would explain. New endpoint `GET /api/developer/rule-impact`.
 
 ## [v2.19.0] — Security and correctness fixes, Streamable HTTP as the advertised default, secret rejection
 
