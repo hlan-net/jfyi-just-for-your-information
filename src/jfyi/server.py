@@ -62,11 +62,11 @@ _TOOL_CATALOGUE: dict[str, dict[str, Any]] = {
                 },
                 "correction_summary": {
                     "type": "string",
-                    "maxLength": 1000,
                     "description": (
                         "What the developer corrected and why, in one or two sentences "
                         "(e.g. 'Replaced mocks with a real database in the tests; wants "
-                        "integration tests over mocks'). No secrets, no code dumps."
+                        "integration tests over mocks'). Leave it out for accepted outputs. "
+                        "Cut at 1000 characters. No secrets, no code dumps."
                     ),
                 },
                 "prompt": {
@@ -809,6 +809,15 @@ async def dispatch_tool(
         return [TextContent(type="text", text=payload)]
 
     if name == "record_interaction":
+        from .config import settings
+        from .dlp import find_secrets, redact
+
+        summary = arguments.get("correction_summary")
+        notice = ""
+        if summary and settings.dlp_enabled:
+            if secrets := find_secrets(summary):
+                return _secret_rejection("record_interaction", secrets)
+            notice = _dlp_notice(redact(summary)[1])
         session_id = arguments.get("session_id") or str(uuid.uuid4())
         friction = await asyncio.to_thread(
             analytics.record_interaction,
@@ -817,8 +826,8 @@ async def dispatch_tool(
             session_id=session_id,
             prompt=arguments.get("prompt"),
             response=arguments.get("response"),
-            correction_summary=arguments.get("correction_summary"),
-            was_corrected=arguments.get("was_corrected", False),
+            correction_summary=summary,
+            was_corrected=arguments.get("was_corrected"),
             correction_latency_s=arguments.get("correction_latency_s"),
             num_edits=arguments.get("num_edits", 0),
             model=arguments.get("model"),
@@ -830,7 +839,10 @@ async def dispatch_tool(
             "factors": friction.factors,
         }
         return [
-            TextContent(type="text", text=f"Interaction recorded.\n{_serializer.dumps(payload)}")
+            TextContent(
+                type="text",
+                text=f"Interaction recorded.{notice}\n{_serializer.dumps(payload)}",
+            )
         ]
 
     if name == "get_agent_analytics":

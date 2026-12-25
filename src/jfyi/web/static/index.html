@@ -1125,7 +1125,7 @@
       <div class="card">
         <h2 style="margin:0 0 0.25rem;">⚡ Best Matches</h2>
         <p class="desc" style="margin-bottom:1rem;">Substantive contributions accepted without any corrections — the moments your agent nailed the vibe.</p>
-        <div v-if="!vibeMatches.length" class="empty" style="padding:1rem;">No vibe matches yet — they appear when an agent produces a long response you accept without edits.</div>
+        <div v-if="!vibeMatches.length" class="empty" style="padding:1rem;">No vibe matches yet — they appear when you accept a substantive output without edits.</div>
         <table v-else>
           <thead>
             <tr>
@@ -1137,7 +1137,7 @@
           <tbody>
             <tr v-for="m in vibeMatches" :key="m.id">
               <td style="font-size:0.85rem;">{{ m.agent_name }}</td>
-              <td style="color:var(--muted);font-size:0.85rem;">{{ m.response_length.toLocaleString() }} chars</td>
+              <td style="color:var(--muted);font-size:0.85rem;">{{ m.response_length ? m.response_length.toLocaleString() + ' chars' : '—' }}</td>
               <td style="color:var(--muted);font-size:0.85rem;">{{ new Date(m.created_at).toLocaleDateString() }}</td>
             </tr>
           </tbody>
@@ -2641,7 +2641,7 @@ const Overview = {
     const activity = computed(() => {
       const items = [
         ...events.value.map(ev => ({ kind: 'friction', agent: ev.agent_name || '', text: ev.description || ev.event_type || 'friction event', at: ev.created_at })),
-        ...matches.value.map(vm => ({ kind: 'match', agent: vm.agent_name || '', text: `Accepted without edits (${(vm.response_length || 0).toLocaleString()} chars)`, at: vm.created_at })),
+        ...matches.value.map(vm => ({ kind: 'match', agent: vm.agent_name || '', text: vm.response_length ? `Accepted without edits (${vm.response_length.toLocaleString()} chars)` : 'Accepted without edits', at: vm.created_at })),
       ];
       return items.sort((x, y) => (y.at || '').localeCompare(x.at || '')).slice(0, 6);
     });

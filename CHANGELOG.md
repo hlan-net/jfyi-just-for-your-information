@@ -7,9 +7,10 @@ For planned future work and architectural phases, see [`ROADMAP.md`](ROADMAP.md)
 
 ## [Unreleased] — Correction content
 
-- **Corrections record what was corrected**: `record_interaction` takes `correction_summary`, one or two sentences on what the developer changed and why. It becomes the friction event's description, so the activity feed, clustering, session summaries and inferred notes work from content instead of "Output corrected after 3.0s". It is redacted like other input and implies `was_corrected`.
-- **`record_interaction` no longer needs the prompt and the response**: both are optional, since only a hash was ever stored. The description now asks agents to call it when the developer's reply shows the outcome, not right after generating. Without a `response`, an accepted output does not count as a vibe match.
+- **Corrections record what was corrected**: `record_interaction` takes `correction_summary`, one or two sentences on what the developer changed and why. It becomes the friction event's description, so the activity feed, clustering, session summaries and inferred notes work from content instead of "Output corrected after 3.0s". It implies `was_corrected` when that is left out. A summary that contains a credential is rejected, as in `add_profile_note`.
+- **`record_interaction` no longer needs the prompt and the response**: both are optional, since only a hash was ever stored. The description now asks agents to call it when the developer's reply shows the outcome, not right after generating. An accepted output without a `response` counts as a vibe match.
 - **Inference engine skips corrections without a summary**: they are marked processed without calling the model, which could only guess. This includes events recorded before the upgrade. One-off and project-specific corrections produce no note.
+- **DLP redacts a private key that is cut off before its END line**, not only complete ones.
 - **Claude Code plugin 0.1.4**: the skill tells the agent when and how to record accepted and corrected outputs.
 
 ## [v2.19.0] — Security and correctness fixes, Streamable HTTP as the advertised default, secret rejection

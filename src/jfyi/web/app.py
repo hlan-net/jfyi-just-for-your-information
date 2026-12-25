@@ -115,8 +115,8 @@ class InteractionCreate(BaseModel):
     session_id: str | None = None
     prompt: str | None = None
     response: str | None = None
-    correction_summary: str | None = Field(default=None, max_length=1000)
-    was_corrected: bool = False
+    correction_summary: str | None = None
+    was_corrected: bool | None = None
     correction_latency_s: float | None = None
     num_edits: int = 0
     model: str | None = None
