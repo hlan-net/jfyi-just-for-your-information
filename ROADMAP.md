@@ -10,7 +10,7 @@ The user-centric mission and the core architectural pattern (write raw / curate 
 
 ## Active & Upcoming Roadmap
 
-### Phase 7 — Journal & Dashboard UX Redesign `v2.17.0`–`v2.20.0`
+### Phase 7 — Journal & Dashboard UX Redesign `v2.17.0`–`v2.21.0`
 
 Adds a temporal journal dimension and restructures the dashboard from 7 history-driven tabs into 4 intuitive areas (Overview, Profile, Insights, Settings).
 
@@ -24,7 +24,7 @@ Adds a temporal journal dimension and restructures the dashboard from 7 history-
 - **Overview Page:** Living default landing with KPIs, 7-day trend, top agents, notes inbox preview, and zero-state onboarding. *No new backend endpoints needed — uses existing APIs.*
 - **Navigation Restructure:** `🏠 Overview` · `👤 Profile` · `💡 Insights ▾` · `⚙️ Settings`. Old routes preserved as redirects.
 - **Profile Merge:** Notes Inbox + Constitution unified as sub-tabs under Profile.
-- **Journal Backend:** `journal_entries` schema, REST CRUD, MCP tools (`recall_journal`, `add_journal_note`). A minimal timeline with quick entry ships under `Insights → Journal`; digest cards and standup export follow in `v2.20.0`.
+- **Journal Backend:** `journal_entries` schema, REST CRUD, MCP tools (`recall_journal`, `add_journal_note`). A minimal timeline with quick entry ships under `Insights → Journal`; digest cards and standup export follow in `v2.21.0`.
 
 #### `v2.18.0` — Inference endpoints (AISA) + MCP SDK 2.x ✓ Done
 
@@ -40,7 +40,11 @@ Adds a temporal journal dimension and restructures the dashboard from 7 history-
 
 Not a roadmap phase: auth hardening, DLP and data-integrity fixes, connect guidance for `POST /mcp`, and secret rejection in the agent write tools. See [`CHANGELOG.md`](CHANGELOG.md).
 
-#### `v2.20.0` — Journal UI + Memory Explorer (Phases 2–3)
+#### `v2.20.0` — From observations to rules: curation, correction content, rule delivery, rule impact ✓ Done
+
+Not a roadmap phase: closes gaps on the path from recorded corrections to delivered rules — note status in the inbox and per-proposal rule review, `correction_summary` on `record_interaction`, project matching and delivery records for the plugin, and the correction rate before and after each rule. See [`CHANGELOG.md`](CHANGELOG.md).
+
+#### `v2.21.0` — Journal UI + Memory Explorer (Phases 2–3)
 
 | Item | Status | Spec | Tag |
 |------|--------|------|-----|
