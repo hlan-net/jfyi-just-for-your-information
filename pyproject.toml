@@ -44,7 +44,7 @@ vector = [
     "onnxruntime>=1.16",
     # tokenizers 1.0 removed Tokenizer.enable_truncation, which chromadb 1.5.x
     # still calls, so every embedding fails. Lift the cap once chromadb supports it.
-    "tokenizers>=0.20,<1",
+    "tokenizers>=0.20,<2",
 ]
 cluster = [
     "scikit-learn>=1.4",
@@ -57,7 +57,7 @@ dev = [
     "ruff>=0.6.0",
     "chromadb>=1.5,<2",
     # Same cap as in `vector`: chromadb itself does not limit tokenizers.
-    "tokenizers>=0.20,<1",
+    "tokenizers>=0.20,<2",
     "scikit-learn>=1.4",
 ]
 
