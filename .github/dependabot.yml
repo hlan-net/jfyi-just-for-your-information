@@ -20,3 +20,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: "deps"
+    ignore:
+      # tokenizers 1.0 removed Tokenizer.enable_truncation, which chromadb
+      # (1.5.9 and main, checked 2026-12-28) still calls, so every embedding
+      # fails. Remove this together with the `<1` cap in pyproject.toml once
+      # chromadb supports tokenizers 1.x.
+      - dependency-name: "tokenizers"
+        versions: [">=1"]
